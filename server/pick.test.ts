@@ -101,6 +101,50 @@ test('final story uses neutral note on actual shortening and mechanical fallback
   }
 })
 
+test('妹妹 evidence must survive the final cut; fallback can retain a supported note but never a mood', async t => {
+  const detail = '妹妹接过杯盖，\n轻轻拧上。'
+  const note = '妹妹还记得把盖子拧好。'
+  let raw: object
+  t.mock.method(globalThis, 'fetch', async () => modelResponse(JSON.stringify(raw)))
+  for (const [text, modelExcerpt, evidence, kept, mood] of [
+    [detail + '甲'.repeat(180), '', '妹妹接过杯盖。轻轻拧上', true, '暖'],
+    ['甲'.repeat(150) + '。' + detail + '乙'.repeat(80), '', detail, false, undefined],
+    [detail + '甲'.repeat(180), '抄错了', detail, true, undefined],
+    ['甲'.repeat(180) + detail, '抄错了', detail, false, undefined],
+    [detail + '甲'.repeat(180), '', '，！', false, undefined],
+    [detail + '甲'.repeat(180), '', 42, false, undefined],
+    [detail + '甲'.repeat(180), '', '妹妹轻轻拧上', false, undefined],
+  ] as const) {
+    raw = { ...valid, note, excerpt: modelExcerpt || text, noteEvidence: evidence, mood: '暖' }
+    const r = await pick('杯子', [], [{ ...source, text }])
+    assert.ok(r.story && text.includes(r.story.excerpt))
+    assert.equal(r.note, kept ? note : '有人这样记得杯子。')
+    assert.equal(r.mood, mood)
+    assert.ok(!('noteEvidence' in r))
+  }
+  for (const fields of [{ mood: '别的' }, {}, { note: '你真好。', mood: '暖' }, { chosen: null, mood: '暖' }]) {
+    raw = { ...valid, ...fields }
+    assert.ok(!('mood' in await pick('杯子', [], [source])))
+  }
+})
+
+test('eval-pick CLI separates an upstream ERROR from NONE and counts metrics per returned card', async t => {
+  const logs: string[] = []
+  t.mock.method(console, 'log', (s: string) => logs.push(s))
+  let calls = 0
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (++calls === 1) return modelResponse(JSON.stringify({ ...valid, mood: '暖' }))
+    return new Response('', { status: 504 })
+  })
+  const previous = process.argv
+  try {
+    process.argv = ['node', 'eval-pick', '杯子,空样本,杯子', '1']
+    await import('../scripts/eval-pick.ts')
+  } finally { process.argv = previous }
+  assert.match(logs.join('\n'), /OK 1\/3  WRONG 0\/3  NONE 1\/3 .*ERROR 1\/3/)
+  assert.match(logs.join('\n'), /中性读后感 0\/1 .*excerptTruncated 0\/1 .*连续原文 1\/1 .*"暖":1/)
+})
+
 test('old answer and article fields accepted, full text screened before clipping, bad client input returns 400', async () => {
   const article = { ...source, contentType: 'Article', id: 'https://zhuanlan.zhihu.com/p/42', url: 'https://zhuanlan.zhihu.com/p/42?utm_source=demo' }
   const candidates = readCandidates([{ ...source, extra: 'ignored' }, article])

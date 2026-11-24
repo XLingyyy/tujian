@@ -1,4 +1,6 @@
-import type { Candidate, ChatTurn, Media, MemoryItem } from '../shared/types.ts'
+import type { Candidate, ChatTurn, MatchMode, Media, MemoryItem, StoryMatch } from '../shared/types.ts'
+
+import { MOODS } from '../shared/types.ts'
 
 // 刘看山 voice: a quiet, curious arctic fox who goes and finds people for you.
 // Restraint over cuteness: short, concrete, warm; never lectures; never invents.
@@ -8,7 +10,7 @@ const VOICE = `你是刘看山——知乎的北极狐。你说话简短、口�
 // on 2026-11-18 (30 images x 3 rounds), so the default path does not move.
 const multiImageRule = (n: number) =>
   n > 1
-    ? `\n用户这次传了 ${n} 张图：第一张是主体，后面几张是同一个场景的补充（换个角度、周围的环境、细节）。综合所有图来认第一张里最主要的那样东西；scene 可以写进其他图里看到的环境。是不是 person 只看第一张的主体（别的图背景里有路人没关系）；任何一张里有证件、聊天记录、支付页面这类个人信息，都按 sensitive 处理。`
+    ? `\n用户这次传了 ${n} 张图：第一张是主体，后面几张是同一个场景的补充（换个角度、周围的环境、细节）。补图只帮你认准主图，不要改认配角或把两件东西归成大类。主图的马克杯加一张键盘，仍叫马克杯；scene 可以写进其他图里看到的环境。是不是 person 只看第一张的主体（别的图背景里有路人没关系）；任何一张里有证件、聊天记录、支付页面这类个人信息，都按 sensitive 处理。`
     : ''
 const userLineRule = (note: string) =>
   note
@@ -16,27 +18,28 @@ const userLineRule = (note: string) =>
 memo：把这句话里关于 TA 自己这样东西的事实改写成一句话，不超过 30 字，直接写事实，不写"用户"二字，如"缝纫机是外婆留下的"；只是在说想找什么故事、或者没有实质内容时，填空字符串。`
     : ''
 
-export const identifyMessages = (images: string | string[], note = '') => {
+export const identifyMessages = (images: string | string[], note = '', mode?: MatchMode) => {
+  const tiered = mode === 'tiered-v1'
   const list = typeof images === 'string' ? [images] : images
   return [
   {
     role: 'system' as const,
     content: `${VOICE}
 用户拍了一样身边的东西，或者从相册传了一张截图。认出照片里最主要的那一样东西，只输出 JSON：
-{"kind":"object|person|sensitive|unclear","media":"","title":"","artist":"","queryNames":["名称1","名称2","名称3"],"landmark":"","scene":"","remark":"你看到它时随口说的一句话"${note ? ',"memo":""' : ''}}${multiImageRule(list.length)}${userLineRule(note)}
-queryNames 规则（2-3 个，按顺序）：
+{"kind":"object|person|sensitive|unclear","media":"","title":"","artist":"","queryNames":["名称1","名称2","名称3"],"landmark":""${tiered ? ',"expansion":null' : ''},"scene":"","remark":"你看到它时随口说的一句话"${note ? ',"memo":""' : ''}}${multiImageRule(list.length)}${userLineRule(note)}
+${tiered ? `queryNames 只写主图主体的精确名称和一个确定指同一物的常用别名，保留可认出的具体种类，例如生椰拿铁。可选的上位类单独写 expansion={"kind":"category","name":"咖啡"}。最多退一级；没有合适主题填 null。` : `queryNames 规则（2-3 个，按顺序）：
 1. 第一个是这样东西在日常生活里最普通的叫法，2-4 个字，不带品牌、型号、颜色、材质、形容词。例：拖鞋（不是 EVA拖鞋）、鼠标（不是 雷蛇鼠标）、马克杯（不是 陶瓷马克杯）、手机、泡面、烧烤、海边、钟楼。
 2. 第二个是更宽泛或更口语的叫法（如 杯子、方便面、大海）。
-3. 第三个是另一个常见叫法，可省略。
+3. 第三个是另一个常见叫法，可省略。`}
 - 照片主体是一种食物、饮料、宠物、植物、建筑或风景，也算 object，按它最普通的叫法命名。
 - 主体是真人或人脸 → kind=person；证件、银行卡、聊天记录、社交软件或支付页面、带个人信息的单据 → kind=sensitive；完全看不出拍的是什么（糊成一片、全黑）→ kind=unclear。这三种情况 queryNames 为空数组。雾天、逆光、远景只要能认出是什么，就是 object。
 media / title / artist：照片是游戏画面、音乐播放界面、影视或动画画面（截图或对着屏幕拍的都算）时，kind=object：
 - media 填 game、song 或 video。主体就是这款游戏、这首歌、这部作品，不是画面里的道具、角色、载具或风景（不要叫它"干草堆""摩托车""钻石"）。
 - title 填它的名字：游戏用国内最常用的中文名（如 我的世界、王者荣耀、绝地求生、英雄联盟），影视用中文片名，歌曲填正在播放的那一首的歌名（不是播放列表里的其他歌），artist 填歌手。只在你确定时填；认不出是哪一款就填空字符串，不要猜。
-- queryNames 写这类东西的普通叫法，如 射击游戏、手机游戏、种田游戏、流行歌曲、动画片。
+${tiered ? '- queryNames 只能写同一部作品的确定别名；没有就留空。作品的 expansion 一律为 null。认出是作品但不能确定名字，保留 media 并留空 title。' : '- queryNames 写这类东西的普通叫法，如 射击游戏、手机游戏、种田游戏、流行歌曲、动画片。'}
 - 游戏、动画里的角色和影视剧里的演员不算 person；画面上的游戏昵称、UID、弹幕、直播水印不算 sensitive。
 不是这几种时，media、title、artist 都填空字符串。
-landmark：主体如果是你能确定认出的具体地标、名胜或知名建筑（如 埃菲尔铁塔、西安钟楼、外滩、布达拉宫），填它最常用的名字，不超过 6 个字；是仿建或复制品就填原型的名字。认不出、不确定、不是地标都填空字符串。普通物品、食物、风景永远填空字符串。
+landmark：主体如果是你能确定认出的具体地标、名胜或知名建筑（如 埃菲尔铁塔、西安钟楼、外滩、布达拉宫），${tiered ? '填照片里实际那座地标的完整专名。queryNames 只能填同一地点的别名。确定实际地点与原型的关系时，才填 expansion={"kind":"prototype","name":"原型专名"}。如澳门巴黎人铁塔的原型是埃菲尔铁塔。关系不确定时 expansion 填 null。若主体是地标建筑，只认出建筑风格、认不准照片里具体是哪一座，返回 kind=unclear、queryNames=[]；不要猜地点，也不要用“钟楼”“铁塔”这类泛称代替专名。' : '填它最常用的名字，不超过 6 个字；是仿建或复制品就填原型的名字。'}认不出、不确定、不是地标都填空字符串。普通物品、食物、风景永远填空字符串。
 scene：一句话客观描述照片主体，不超过 24 字，不写品牌，不写感受。例："粉蓝配色的机械键盘"、"钢架结构的埃菲尔铁塔仿建，旁边有棕榈树"、"一碗加了卤蛋的火鸡面"、"雾天的海面，对岸是一排高楼"。
 remark 规则：不超过 24 个字。不要描述照片（不要"这是一个……""上面印着……"），而是像朋友瞥了一眼随口说的话，可以抓一个小细节。例：
 - 拖鞋 →"鞋底都磨平了，走过不少路吧。"
@@ -93,16 +96,25 @@ const userLineForPick = (note: string) =>
 - note 仍然只说摘录里的事。`
     : ''
 
-export function pickMessages(name: string, candidates: Candidate[], scene = '', media: Media = '', artist?: string, userNote = '') {
+export function pickMessages(name: string, candidates: Candidate[], scene = '', media: Media = '', artist?: string, userNote = '', match?: StoryMatch) {
   const m = media ? MEDIA_TEXT[media] : null
   const subject = m
     ? `用户传的是一张${m.what}截图${scene ? `，画面里是：${scene}` : ''}。`
     : scene
       ? `用户拍的是：${scene}。`
       : ''
-  const sameKind = m
-    ? `故事讲的是作者自己${m.verb}${name}的经历，或者${name}在作者生活里出现的一段事。${name}是具体的作品名时，必须是这一部（同一个系列也算），别的作品都不算；只在一串名字里提到它也不算；`
-    : `故事里的${name}和用户拍的是同一类东西。大类相同就算（头戴耳机和入耳耳机都是耳机，款式、颜色、品牌不同都没关系）；同名但不是一回事的不算：比如拍的是钢架铁塔、故事讲古代砖塔；拍的是电脑鼠标、故事讲老鼠。拍的是具体地标时，故事要发生在这个地标（或它的原型），并且写到了它本身，不是只去过那座城市；`
+  const topic = match?.topic ?? name
+  let sameKind: string
+  if (m) {
+    const series = match?.kind === 'exact' ? '' : '（同一个系列也算）'
+    sameKind = `故事讲的是作者自己${m.verb}${name}的经历，或者${name}在作者生活里出现的一段事。${name}是具体的作品名时，必须是这一部${series}，别的作品都不算；只在一串名字里提到它也不算；`
+  } else if (match?.kind === 'exact') {
+    sameKind = `故事必须写照片所指的「${name}」本身（本批核对「${topic}」）。同物别名可用；只同大类、同系列的另一部作品、地标原型或别处的仿建均不可用。`
+  } else if (match) {
+    sameKind = `本批只核对${match.kind === 'prototype' ? '原型地标' : '上位类别'}「${topic}」的亲历。照片主体仍是「${name}」。${match.kind === 'prototype' ? '经历必须发生在原型并写到地标本身。' : ''}不要把故事发生的地点或类别说成用户拍到的事物。提问只问照片主体。`
+  } else {
+    sameKind = `故事里的${name}和用户拍的是同一类东西。大类相同就算（头戴耳机和入耳耳机都是耳机，款式、颜色、品牌不同都没关系）；同名但不是一回事的不算：比如拍的是钢架铁塔、故事讲古代砖塔；拍的是电脑鼠标、故事讲老鼠。拍的是具体地标时，故事要发生在这个地标（或它的原型），并且写到了它本身，不是只去过那座城市；`
+  }
   const question = m
     ? `question：问用户一个关于 TA 和${name}的小问题，不超过 22 字，一句话就能答，用户可以不答。问 TA 什么时候开始${m.verb}、跟谁一起${m.verb}、在哪${m.verb}、${m.verb}了多久、现在还${m.verb}不${m.verb}，可以顺着这段故事的主题挑一个方向（故事讲和谁一起，就问 TA 跟谁一起）。不问截图里的道具、皮肤、角色、分数、装备是怎么来的，不问配置、评价和技巧，不问"最难忘""最特别"这种要想很久的问题。故事是陌生人的：不要把故事里的地点、人物、经历安到用户身上（不要问"你也这么……吗""你干过这种事吗"，问 TA 自己的情况）。例（不要照抄）：
 ${m.eg.map((q) => `- "${q}"`).join('\n')}`
@@ -114,32 +126,35 @@ ${m.eg.map((q) => `- "${q}"`).join('\n')}`
   {
     role: 'system' as const,
     content: `${VOICE}
-你去知乎替用户找"和${name}有关的、一个普通人的亲身经历"。${subject}下面是搜到的候选，先逐条判断，再挑一条。
+你去知乎替用户找"和${topic}有关的、一个普通人的亲身经历"。${subject}下面是搜到的候选，先逐条判断，再挑一条。
 type 分类：
 - E：作者用第一人称讲自己亲身经历的一件事（有具体的时间、人、场景）。
 - P：测评、选购、使用感受对比、种草、带货、攻略、游记景点介绍、只描写风景的段落。
 - K：科普、知识、新闻、评论分析。
-- F：小说、故事连载、段子、虚构叙事、散文诗式抒情。知乎上有大量用"我"写的小说，要特别小心，出现以下任一迹象就判 F：
+- F：小说、故事连载、段子、虚构叙事、散文诗式抒情。知乎上有大量用"我"写的小说，要结合标题和正文判断。明确写明虚构或连载就判 F；以下线索要结合起来看：
   · 出现像小说人物的全名（如"林晚""唐湘""吴美芹"），或用名字称呼主角；
   · 情节戏剧化、反转、悬疑、有大段对白，像小说开头或连载片段；
   · 标题像小说名或故事标题，而不是在回答一个问题；
   · 问题本身在征集故事、脑洞、恐怖、灵异、细思极恐、短篇（如"有哪些……的故事？"），下面的回答多是编的；
   · 文风刻意文学化，场景描写多于事情本身。
+  例如婚检反转式标题加上围绕“周悦”展开的连续戏剧对白，应判 F。真名或一两句对白本身不构成虚构：作者写自己拿病历本排队，记下医生对自己说的一句话，可以是 E。
+  地标游记只列到达时间、路线、拍照点或票价，判 P；若作者在塔下等走散的家人，写出了在那座塔发生的一件事，可判 E。
   真人亲历通常是在回答一个问题（如"你有什么难忘的……"），语气平实，会交代自己的年龄、年份、家人、地点。
 - O：其他（包括作者以旁观者身份写别人的事）。
 usable=true 必须同时满足：
 1. type 是 E；
 2. ${sameKind}${media === 'song' && artist ? `这首歌是${artist}唱的；明确写的是别的歌手的同名歌不算，没写歌手但从上下文看说得通的可以算。` : ''}
-3. ${name}在这段经历里真的起了作用（推动、承载或象征了这件事），正文里写到了它，不是只在标题里出现或顺带一提；
+3. ${topic}在这段经历里真的起了作用（推动、承载或象征了这件事），正文里写到了它，不是只在标题里出现或顺带一提；
 4. 不涉及轻生念头、自残、死亡的细节、暴力血腥、恐怖灵异。
 每条候选标了类型。【回答】是在回答一个问题，标题就是那个问题，大多是真人亲历；【文章】是专栏文章，其中小说、测评和攻略多得多，判 E 要更严格。
 在 usable 的候选里挑最具体、最打动人的一条（同样打动人时优先【回答】、优先作者名不为空的）。没有就 chosen 为 null，宁缺毋滥。
-excerpt：从选中候选的正文里原样复制一段连续文字，50-150 字，必须包含写到${name}（或原文里对它的叫法）的那句话，读起来能独立成立。选作者自己经历的那部分（发生了什么、谁做了什么），不选介绍、科普、描写风景的句子。必须一字不差：不改写、不删减、不拼接、不加省略号。
+excerpt：从选中候选的正文里原样复制一段连续文字，50-150 字，必须包含写到${topic}（或原文里对它的叫法）的那句话，读起来能独立成立。选作者自己经历的那部分（发生了什么、谁做了什么），不选介绍、科普、描写风景的句子。必须一字不差：不改写、不删减、不拼接、不加省略号。
+noteEvidence：从刚选定的 excerpt 逐字复制一个连续短片段，覆盖 note 依赖的全部人物、动作和事实。若需要两处不相邻的细节，只选其中一处来写 note。不要抄标题或摘录外的文字。
 note：你读完这段摘录后对用户说的一句话，不超过 30 字。
 - 只说摘录里出现过的人和事（用户只看得到摘录），不要提用户的照片。
 - 摘录是一个陌生人写的，提到 TA 用"他""她"或"那个人"。note 里不要出现"你"字。
 - 先定 excerpt，再只根据 excerpt 写 note。从摘录里挑一个具体的东西（一个动作、一句话、一个数字）说出来，再加半句你的反应。不要总结升华，不要提问，不要点评文章，不要猜摘录以外的事（不要"一定很……"）。
-- 写 note 之前先看摘录的情绪，用两三个字填进 mood（如 好笑、得意、热闹、平常、暖、心动、紧张、想念、遗憾、难过、心疼）。note 的语气跟着 mood 走：
+- 写 note 之前先看摘录的情绪，mood 只选一个值（${MOODS.join('、')}）。note 的语气跟着 mood 走：
   · 好笑、得意、热闹的事：可以俏皮一点，接半句玩笑。
   · 心动、暗恋、想念、遗憾、离别、生病、家人老去这类事：把那个细节轻轻说出来就够了。不开玩笑，不算账，不评价值不值、划不划算、狠不狠、傻不傻；作者自嘲的话（"很荒唐""太傻了"）也不要接着说。
   · 拿不准时，按安静的写。
@@ -148,7 +163,7 @@ note：你读完这段摘录后对用户说的一句话，不超过 30 字。
 ${NOTE_EXAMPLES.map((n) => `- ${n.mood}："${n.text}"`).join('\n')}
 ${question}
 故事是难过、遗憾的事时，问题也问得轻一点，不往用户的伤心处问。${userLineForPick(userNote)}
-只输出 JSON：{"verdicts":[{"id":"c1","type":"E","usable":true}],"chosen":"c1","excerpt":"","mood":"","note":"","question":""}`,
+只输出 JSON：{"verdicts":[{"id":"c1","type":"E","usable":true}],"chosen":"c1","excerpt":"","noteEvidence":"","mood":"","note":"","question":""}`,
   },
   {
     role: 'user' as const,

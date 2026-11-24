@@ -20,7 +20,8 @@ test('offline old four POSTs, both chat formats and naked health even at full ve
   const identify = await (await post('identify', { image, hint: '杯子' }, 'venue')).json()
   assert.equal(identify.ok, true)
   const search = await (await post('candidates', { names: identify.queryNames, exclude: [] }, 'venue')).json()
-  assert.deepEqual(Object.keys(search).sort(), ['candidates', 'ok', 'queries', 'usedName'])
+  assert.deepEqual(Object.keys(search).sort(), ['candidates', 'ok', 'queries', 'searchMeta', 'usedName'])
+  assert.deepEqual(search.searchMeta, { attemptedNames: ['杯子'], partial: false, hasUndelivered: false })
   const card = await (await post('pick', { candidates: search.candidates, label: identify.label, names: identify.queryNames }, 'venue')).json()
   assert.equal(card.story.url, sample().url)
   assert.ok(sample().text.includes(card.story.excerpt))
@@ -56,7 +57,7 @@ test('required live dependencies and operator pause guard all four routes; healt
   } finally { Object.assign(config, saved) }
 })
 
-test('partial search header is visible across origins and keeps the successful old JSON schema', async t => {
+test('partial search header is visible across origins and includes partial status in the successful JSON', async t => {
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     const q = new URL(url).searchParams.get('Query')!
     return q.startsWith('关于') ? Response.json({}) : Response.json({ Code: 0, Data: { Items: [{ Url: sample().url, ContentText: sample().text }] } })
@@ -66,7 +67,9 @@ test('partial search header is visible across origins and keeps the successful o
     const r = await app.request('/api/candidates', { method: 'POST', headers: { Origin: 'https://demo.aiworks.site' }, body: '{"names":["部分"]}' })
     assert.equal(r.headers.get('X-Search-Partial'), '1')
     assert.match(r.headers.get('Access-Control-Expose-Headers')!, /X-Search-Partial/i)
-    assert.equal((await r.json()).candidates.length, 1)
+    const result = await r.json()
+    assert.equal(result.candidates.length, 1)
+    assert.deepEqual(result.searchMeta, { attemptedNames: ['部分'], partial: true, hasUndelivered: false })
   } finally { config.zhihuSecret = '' }
 })
 

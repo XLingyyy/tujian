@@ -19,7 +19,29 @@ export type IdentifyKind = 'object' | 'person' | 'sensitive' | 'unclear'
 /** A screenshot (or photo of a screen) of a game / song / film: the subject is the work, not what is drawn in it. */
 export type Media = 'game' | 'song' | 'video' | ''
 
+export type MatchMode = 'tiered-v1'
+export interface StoryMatch {
+  kind: 'exact' | 'category' | 'prototype'
+  topic: string
+}
+export interface SearchPlan {
+  exactNames: string[]
+  expansion?: { kind: 'category' | 'prototype'; name: string }
+}
+export interface SearchMeta {
+  attemptedNames: string[]
+  partial: boolean
+  hasUndelivered: boolean
+}
+export interface CandidateResult {
+  candidates: Candidate[]
+  usedName: string
+  queries: string[]
+  searchMeta?: SearchMeta
+}
+
 export interface IdentifyResult {
+  searchPlan?: SearchPlan
   kind: IdentifyKind
   media: Media
   label: string // display name, e.g. 保温杯 (for a recognized work: its title, e.g. 我的世界)
@@ -49,7 +71,12 @@ export interface Story {
   excerptSource: 'model' | 'fallback'
 }
 
+export const MOODS = ['好笑', '得意', '热闹', '平常', '暖', '心动', '紧张', '想念', '遗憾', '难过', '心疼'] as const
+export type Mood = typeof MOODS[number]
+
 export interface PickResult {
+  mood?: Mood
+  match?: StoryMatch
   story: Story | null
   note: string // 刘看山's short reflection
   question: string // one optional question about the user's own object

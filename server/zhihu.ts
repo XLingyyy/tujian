@@ -1,5 +1,5 @@
 import type { Candidate } from '../shared/types.ts'
-import { hasCandidateFields } from './candidate.ts'
+import { hasCandidateFields, prepareCandidate } from './candidate.ts'
 import { config } from './config.ts'
 import { ApiError } from './errors.ts'
 import { AttemptBudget } from './limits.ts'
@@ -11,7 +11,7 @@ const SEARCH_URL = 'https://developer.zhihu.com/api/v1/content/zhihu_search'
 // after 1h, so caching per query is safe and saves quota (5000 searches/day).
 const gate = new Semaphore(2, config.searchQueue, config.queueWaitMs)
 const attempts = new AttemptBudget(config.windowMs, config.searchBurst, config.searchDaily)
-const cache = new TtlCache<Candidate[]>(6 * 3600_000, 1000)
+const cache = new TtlCache<Candidate[]>(6 * 3600_000, 1000, config.searchCacheBytes)
 
 interface RawItem {
   Title?: string
@@ -72,7 +72,7 @@ async function callOnce(query: string, time: RequestTime): Promise<Candidate[]> 
   try {
     const items = body.Data.Items.map(normalize).filter(hasCandidateFields)
     if (body.Data.Items.length && !items.length) throw new ApiError('upstream_invalid')
-    return items
+    return items.map(prepareCandidate).filter((c): c is Candidate => c !== null)
   } catch {
     throw new ApiError('upstream_invalid')
   }

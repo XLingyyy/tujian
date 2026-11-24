@@ -3,11 +3,63 @@ import test from 'node:test'
 import { assertCode, deferred, flush, isolate, sample } from './test-support.ts'
 
 isolate({ ZHIHU_ACCESS_SECRET: 'fake', SEARCH_ATTEMPTS_PER_WINDOW: '120' })
-const { Semaphore } = await import('./util.ts')
+const { Semaphore, TtlCache } = await import('./util.ts')
 const { findCandidates } = await import('./pipeline.ts')
 const { searchZhihu } = await import('./zhihu.ts')
 const response = (items: unknown[] = []) => Response.json({ Code: 0, Data: { Items: items } })
 const item = (n: number) => ({ Url: sample(n).url, ContentText: sample(n).text, ContentType: 'Answer' })
+test('cache weight includes serialized metadata and UTF-8 query, preserves LRU, replacement and TTL', t => {
+  t.mock.timers.enable({ apis: ['Date'] })
+  const value = [{ author: '很长的作者名', text: '短' }]
+  const bytes = Buffer.byteLength('甲') + Buffer.byteLength(JSON.stringify(value))
+  const cache = new TtlCache<typeof value>(10, 3, 2 * bytes)
+  cache.set('甲', value)
+  cache.set('乙', value)
+  assert.deepEqual(cache.get('甲'), value)
+  cache.set('丙', value)
+  assert.equal(cache.get('乙'), undefined)
+  cache.set('甲', value)
+  cache.set('大', [...value, ...value, ...value])
+  assert.deepEqual(cache.get('丙'), value)
+  assert.deepEqual(cache.get('甲'), value)
+  assert.equal(cache.get('大'), undefined)
+  t.mock.timers.tick(10)
+  assert.equal(cache.get('甲'), undefined)
+  cache.set('丁', value)
+  cache.set('戊', value)
+  assert.deepEqual(cache.get('丁'), value)
+  assert.deepEqual(cache.get('戊'), value)
+})
+
+test('search screens full titles and bodies before caching bounded posts; filtered-only is a success', async t => {
+  let calls = 0
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    calls++
+    const unsafe = { ...item(80), ContentText: '文'.repeat(4000) + '轻<em>生</em>' }
+    const fiction = { ...item(81), Title: '题'.repeat(201) + '小说' }
+    if (decodeURIComponent(url).includes('全滤')) return response([unsafe, fiction])
+    const offset = new URL(url).searchParams.get('Query')!.startsWith('关于') ? 0 : 8
+    return response([unsafe, fiction, ...Array.from({ length: 8 }, (_, i) => ({
+      ...item(offset + i), Title: '题'.repeat(400), ContentText: '文'.repeat(6000),
+      AuthorName: '名'.repeat(200), AuthorAvatar: '图'.repeat(2048),
+    }))])
+  })
+  const r = await findCandidates(['压缩'], [])
+  assert.equal(r.candidates.length, 16)
+  for (const c of r.candidates) {
+    assert.equal(c.text.length, 3000)
+    assert.equal(c.title.length, 200)
+  }
+  const postBytes = Buffer.byteLength(JSON.stringify({ label: '压缩', candidates: r.candidates }))
+  assert.ok(postBytes < 3 * 1024 ** 2)
+  t.diagnostic(`16-candidate POST ${postBytes} bytes; local test process RSS ${Math.round(process.memoryUsage.rss() / 1024 ** 2)} MiB`)
+  assert.equal((await searchZhihu('关于压缩 你有什么难忘的事'))[0].text.length, 3000)
+  assert.equal(calls, 2)
+  assert.deepEqual(await searchZhihu('全滤'), [])
+  assert.deepEqual(await searchZhihu('全滤'), [])
+  assert.equal(calls, 3)
+})
+
 const time = (ms = 25000, signal?: AbortSignal) => ({ deadline: Date.now() + ms, signal })
 
 test('FIFO slot handoff, peak two, full queue and expired/cancelled waiters never start', async t => {

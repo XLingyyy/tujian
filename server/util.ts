@@ -1,26 +1,42 @@
 import { ApiError } from './errors.ts'
 
-/** Small TTL + size-bounded cache (in-memory; lost on restart, which is fine). */
+/** TTL/LRU cache for JSON values. Store the bounded serialization so fields cannot retain the upstream response buffer. */
 export class TtlCache<V> {
-  private map = new Map<string, { v: V; exp: number }>()
+  private map = new Map<string, { json: string; exp: number; bytes: number }>()
+  private bytes = 0
   constructor(
     private ttlMs: number,
     private max: number,
+    private maxBytes: number,
   ) {}
+  private remove(k: string) {
+    const entry = this.map.get(k)
+    if (entry) {
+      this.bytes -= entry.bytes
+      this.map.delete(k)
+    }
+  }
   get(k: string): V | undefined {
     const e = this.map.get(k)
     if (!e) return undefined
     if (Date.now() >= e.exp) {
-      this.map.delete(k)
+      this.remove(k)
       return undefined
     }
     this.map.delete(k) // refresh LRU order
     this.map.set(k, e)
-    return e.v
+    return JSON.parse(e.json) as V
   }
   set(k: string, v: V) {
-    if (this.map.size >= this.max) this.map.delete(this.map.keys().next().value as string)
-    this.map.set(k, { v, exp: Date.now() + this.ttlMs })
+    const json = JSON.stringify(v)
+    const bytes = Buffer.byteLength(k) + Buffer.byteLength(json)
+    this.remove(k)
+    if (bytes > this.maxBytes) return
+    while (this.map.size >= this.max || this.bytes + bytes > this.maxBytes) {
+      this.remove(this.map.keys().next().value!)
+    }
+    this.map.set(k, { json, exp: Date.now() + this.ttlMs, bytes })
+    this.bytes += bytes
   }
 }
 

@@ -1,8 +1,9 @@
-import type { Candidate, ChatTurn, IdentifyResult, Media, MemoryItem, PickResult, ReplyResult } from '../shared/types.ts'
-import { keepCandidate } from './candidate.ts'
+import type { Candidate, ChatTurn, IdentifyResult, MatchMode, Media, MemoryItem, PickResult, ReplyResult, SearchPlan, StoryMatch } from '../shared/types.ts'
+import { MOODS, type Mood } from '../shared/types.ts'
+import { prepareCandidate } from './candidate.ts'
 export { keepCandidate } from './candidate.ts'
 import { config, llmLive, zhihuLive } from './config.ts'
-import { fallbackExcerpt, trimExcerpt, verifyExcerpt } from './excerpt.ts'
+import { containsEvidence, fallbackExcerpt, trimExcerpt, verifyExcerpt } from './excerpt.ts'
 import { findFixture, fixtureCandidates, fixtureObjects } from './fixtures.ts'
 import { chatJson } from './llm.ts'
 import { MAX_USER_TURNS, NOTE_EXAMPLES, identifyMessages, pickMessages, replyMessages } from './prompts.ts'
@@ -17,15 +18,40 @@ const pickRandom = <T,>(xs: T[]) => xs[Math.floor(Math.random() * xs.length)]
 
 // ---------- 1. identify ----------
 
+type IdentifyRaw = Partial<IdentifyResult> & { landmark?: string; title?: string; artist?: string; expansion?: SearchPlan['expansion'] }
+
+function tieredNames(raw: IdentifyRaw, media: Media, title: string, artist: string) {
+  const aliases = Array.isArray(raw.queryNames) ? raw.queryNames.map(n => clip(n, TITLE_MAX)).filter(Boolean) : []
+  const landmark = clip(raw.landmark, TITLE_MAX)
+  const label = media ? title : landmark || aliases[0] || ''
+  // A style or replica can suggest the original's name without identifying the photographed site.
+  if (!label) return null
+  if (!media && !landmark && (label === '钟楼' || label === '铁塔')) {
+    const styleOnly = /仿建|仿造|仿照|仿制|仿[^，。]*(?:钟楼|铁塔)|风格的?(?:钟楼|铁塔)/
+    if ([clip(raw.scene, 40), ...aliases].some(s => styleOnly.test(s))) return null
+  }
+  const expansion = raw.expansion
+  // For landmarks an upper category ("铁塔") introduces unrelated places. Only a confirmed prototype qualifies.
+  const allowedKind = landmark ? 'prototype' : 'category'
+  const expansionName = clip(expansion?.name, TITLE_MAX)
+  const expand = !media && expansion?.kind === allowedKind && expansionName && expansionName !== label
+  const names = media === 'song'
+    ? [artist ? `${artist}的《${title}》` : `《${title}》`, `《${title}》`]
+    : [label, ...aliases]
+  const exactNames = [...new Set(names.filter(n => n && !(expand && n === expansionName)))].slice(0, 2)
+  const searchPlan: SearchPlan = { exactNames, ...(expand && { expansion: { kind: allowedKind, name: expansionName } }) }
+  return { label, queryNames: exactNames, searchPlan }
+}
+
 /** `image`: one photo, or the main photo first and up to two more of the same scene. `note`: the user's optional line. */
-export async function identify(image: string | string[], mockHint?: string, model = config.visionModel, note = '', time?: RequestTime): Promise<IdentifyResult> {
+export async function identify(image: string | string[], mockHint?: string, model = config.visionModel, note = '', time?: RequestTime, mode?: MatchMode): Promise<IdentifyResult> {
   if (!llmLive()) {
     const label = mockHint && fixtureObjects().includes(mockHint) ? mockHint : pickRandom(fixtureObjects()) ?? '保温杯'
-    return { kind: 'object', media: '', label, queryNames: [label], remark: `（模拟识别）这看起来是${label}。`, scene: '', memo: note ? `（模拟）${clip(note, 30)}` : '' }
+    return { kind: 'object', media: '', label, queryNames: [label], ...(mode && { searchPlan: { exactNames: [label] } }), remark: `（模拟识别）这看起来是${label}。`, scene: '', memo: note ? `（模拟）${clip(note, 30)}` : '' }
   }
-  const r = await chatJson<Partial<IdentifyResult> & { landmark?: string; title?: string; artist?: string }>(model, identifyMessages(image, note), {
+  const r = await chatJson<IdentifyRaw>(model, identifyMessages(image, note, mode), {
     time,
-    maxTokens: 300,
+    maxTokens: mode ? 420 : 300,
     temperature: 0.2,
   })
   const kind = (['object', 'person', 'sensitive', 'unclear'] as const).includes(r.kind as never) ? (r.kind as IdentifyResult['kind']) : 'unclear'
@@ -37,6 +63,14 @@ export async function identify(image: string | string[], mockHint?: string, mode
   const artist = media === 'song' && title ? clip(r.artist, 20) : ''
   // Song titles are everyday phrases: on 6 songs (2026-11-18) the bare title found 0-2 on-topic results
   // out of ~20 for most, "陈雪凝的《没有人心疼我》" 5-17. The generic names ("流行歌曲") are useless for songs.
+  const description = { remark: clip(r.remark, 40), scene: clip(r.scene, 40), memo: note ? clip(r.memo, 40) : '' }
+  if (mode === 'tiered-v1') {
+    const plan = tieredNames(r, media, title, artist)
+    if (kind !== 'object' || !plan) {
+      return { kind: kind === 'object' ? 'unclear' : kind, media: '', queryNames: [], label: '', ...description }
+    }
+    return { kind, media, ...description, ...plan }
+  }
   const named =
     media === 'song' && title ? [`${artist ? `${artist}的` : ''}《${title}》`, `《${title}》`] : [media ? title : kind === 'object' ? clip(r.landmark, 8) : '']
   const queryNames = [...new Set([...named, ...(media === 'song' && title ? [] : generic)].filter(Boolean))].slice(0, 3)
@@ -46,9 +80,7 @@ export async function identify(image: string | string[], mockHint?: string, mode
     media,
     label,
     queryNames,
-    remark: clip(r.remark, 40),
-    scene: clip(r.scene, 40),
-    memo: note ? clip(r.memo, 40) : '',
+    ...description,
   }
 }
 
@@ -90,10 +122,10 @@ export async function findCandidates(names: string[], exclude: string[], time: R
       }
     } else {
       queries.push(`（离线样本）${name}`)
-      batch = fixtureCandidates(name).map(({ live: _l, label: _b, ...c }) => c)
+      batch = fixtureCandidates(name).map(prepareCandidate).filter((c): c is Candidate => c !== null)
     }
     for (const c of batch) {
-      if (seen.has(c.id) || !keepCandidate(c)) continue
+      if (seen.has(c.id)) continue
       seen.add(c.id)
       out.push(c)
     }
@@ -109,6 +141,8 @@ export async function findCandidates(names: string[], exclude: string[], time: R
 // ---------- 3. pick ----------
 
 interface PickRaw {
+  noteEvidence?: unknown
+  mood?: Mood
   verdicts?: { id: string; usable: boolean; type: string }[]
   chosen?: string | null
   excerpt?: string
@@ -147,18 +181,20 @@ export function mentionsSong(c: Candidate, title: string) {
   return false
 }
 
-export async function pick(label: string, names: string[], candidates: Candidate[], scene = '', media: Media = '', userNote = '', time?: RequestTime): Promise<PickResult> {
+export async function pick(label: string, names: string[], candidates: Candidate[], scene = '', media: Media = '', userNote = '', time?: RequestTime, match?: StoryMatch): Promise<PickResult> {
+  const matchField = match ? { match } : {}
+  const topic = match?.topic ?? label
   const fallbackQuestion = media ? `你和${label}有什么故事吗？` : `你的${label}有什么故事吗？`
   // The model alone matched "没有人心疼我" to a story about someone saying "你好让人心疼".
   if (media === 'song' && names.some((n) => n.includes(`《${label}》`))) candidates = candidates.filter((c) => mentionsSong(c, label))
   if (!candidates.length) {
-    return { story: null, note: `这次没找到有人讲过${label}的故事。`, question: fallbackQuestion, checked: 0 }
+    return { ...matchField, story: null, note: `这次没找到有人讲过${topic}的故事。`, question: fallbackQuestion, checked: 0 }
   }
-  if (!llmLive()) return mockPick(label, names, candidates)
+  if (!llmLive()) return { ...mockPick(label, names, candidates, match), ...matchField }
 
   const artist = media === 'song' ? names[0]?.match(/^(.+)的《(.+)》$/)?.[1] : undefined
   const ids = new Set(candidates.map((_, i) => 'c' + (i + 1)))
-  const r = await chatJson<PickRaw>(config.textModel, pickMessages(label, candidates, scene, media, artist, userNote), {
+  const r = await chatJson<PickRaw>(config.textModel, pickMessages(label, candidates, scene, media, artist, userNote, match), {
     maxTokens: 1200,
     temperature: 0.3,
     time,
@@ -183,29 +219,35 @@ export async function pick(label: string, names: string[], candidates: Candidate
   const question = clip(r.question, 40) || fallbackQuestion
   if (!chosen || !consistent) {
     if (chosen) console.warn(`[pick] chosen ${chosenId} contradicts its verdict ${JSON.stringify(verdict)}; dropped`)
-    return { story: null, note: `这次没找到有人讲过${label}的亲身经历。`, question, checked: candidates.length }
+    return { ...matchField, story: null, note: `这次没找到有人讲过${topic}的亲身经历。`, question, checked: candidates.length }
   }
 
   // Tried (2026-11-18): forcing the excerpt to contain the object's name by cutting around the first
   // mention. It made cards worse: the model quotes the moving part, the mention is usually in the
   // set-up sentence. Centrality is enforced in the prompt instead.
   const verified = verifyExcerpt(r.excerpt ?? '', chosen.text)
-  const rawExcerpt = verified ?? fallbackExcerpt(chosen.text, [label, ...names])
+  const rawExcerpt = verified ?? fallbackExcerpt(chosen.text, match ? [topic] : [label, ...names])
   const excerpt = trimExcerpt(rawExcerpt)
-  return { story: toStory(chosen, excerpt, verified ? 'model' : 'fallback'), note: cleanNote(verified && !excerpt.shortened ? note : '', label), question, checked: candidates.length }
+  const supported = (verified && !excerpt.shortened) || containsEvidence(excerpt.text, r.noteEvidence)
+  const finalNote = cleanNote(supported ? note : '', topic)
+  const mood = verified && finalNote !== cleanNote('', topic) && r.mood && MOODS.includes(r.mood) ? r.mood : undefined
+  return { ...matchField, story: toStory(chosen, excerpt, verified ? 'model' : 'fallback'), note: finalNote,
+    ...(mood && { mood }), question, checked: candidates.length }
 }
 
-function mockPick(label: string, names: string[], candidates: Candidate[]): PickResult {
-  const labelled = candidates.map((c) => ({ c, f: findFixture(c.id) }))
+function mockPick(label: string, names: string[], candidates: Candidate[], match?: StoryMatch): PickResult {
+  const topic = match?.topic ?? label
+  const fixtures = match && fixtureCandidates(topic)
+  const labelled = candidates.map(c => ({ c, f: fixtures ? fixtures.find(f => c.id === f.id) : findFixture(c.id) }))
   const usable = labelled.filter((x) => x.f?.label.usable)
   const pool = usable.filter((x) => x.c.author).length ? usable.filter((x) => x.c.author) : usable
   const hit = pool.length ? pickRandom(pool) : null
-  if (!hit) return { story: null, note: `（模拟）这次没找到有人讲过${label}的故事。`, question: `你的${label}有什么故事吗？`, checked: candidates.length }
+  if (!hit) return { story: null, note: `（模拟）这次没找到有人讲过${topic}的故事。`, question: `你的${label}有什么故事吗？`, checked: candidates.length }
   const quote = hit.f?.label.quote ? verifyExcerpt(hit.f.label.quote, hit.c.text) : null
-  const excerpt = trimExcerpt(quote ?? fallbackExcerpt(hit.c.text, [label, ...names]))
+  const excerpt = trimExcerpt(quote ?? fallbackExcerpt(hit.c.text, match ? [topic] : [label, ...names]))
   return {
     story: toStory(hit.c, excerpt, quote ? 'model' : 'fallback'),
-    note: quote && !excerpt.shortened ? '（模拟）有人把它记了很多年。' : cleanNote('', label),
+    note: quote && !excerpt.shortened ? '（模拟）有人把它记了很多年。' : cleanNote('', topic),
     question: `你身边这件${label}，是怎么来的？`,
     checked: candidates.length,
   }

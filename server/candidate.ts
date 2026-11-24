@@ -34,18 +34,31 @@ export function hasCandidateFields(value: unknown): value is Candidate {
     && [c.votes, c.comments, c.editTime].every(n => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0)
 }
 
+// Copy long slices so a cached prefix cannot retain the much larger upstream string.
+function boundedText(text: string, length: number) {
+  if (text.length <= length) return text
+  if (/[\uD800-\uDBFF]/.test(text[length - 1])) length--
+  return Buffer.from(text.slice(0, length), 'utf16le').toString('utf16le')
+}
+
+/** Screen the full cleaned source before clipping. Only documented fields leave this boundary. */
+export function prepareCandidate(c: Candidate): Candidate | null {
+  if (!keepCandidate(c)) return null
+  return {
+    id: c.id, url: c.url, title: boundedText(c.title, 200), text: boundedText(c.text, 3000),
+    author: c.author, avatar: c.avatar, votes: c.votes, comments: c.comments,
+    contentType: c.contentType, editTime: c.editTime,
+  }
+}
+
 /** Validate the old wire format, then pass only the documented fields to the picker. */
 export function readCandidates(value: unknown): Candidate[] {
   if (!Array.isArray(value) || value.length > 20) throw new ApiError('invalid_request')
   const candidates: Candidate[] = []
   for (const c of value) {
     if (!hasCandidateFields(c)) throw new ApiError('invalid_request')
-    if (!keepCandidate(c)) continue
-    candidates.push({
-      id: c.id, url: c.url, title: c.title.slice(0, 200), text: c.text.slice(0, 3000),
-      author: c.author, avatar: c.avatar, votes: c.votes, comments: c.comments,
-      contentType: c.contentType, editTime: c.editTime,
-    })
+    const candidate = prepareCandidate(c)
+    if (candidate) candidates.push(candidate)
   }
   return candidates
 }

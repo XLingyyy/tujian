@@ -1,5 +1,16 @@
 // Whitespace, punctuation and symbols: ignored when locating the model's excerpt in the original.
 const LOOSE = /[\s\p{P}\p{S}]/u
+function looseText(text: string) {
+  return Array.from(text).filter(ch => !LOOSE.test(ch)).join('')
+}
+
+/** Evidence may be shorter than an excerpt. Empty/punctuation-only evidence proves nothing. */
+export function containsEvidence(displayed: string, evidence: unknown) {
+  if (typeof evidence !== 'string') return false
+  const target = looseText(evidence)
+  return target.length > 0 && looseText(displayed).includes(target)
+}
+
 const CLOSERS = /[。！？!?…”’」』）)]/
 
 const SENTENCE_END = /[。！？!?…\n]/
@@ -51,8 +62,7 @@ export function verifyExcerpt(excerpt: string, original: string): Excerpt | null
     return finishShortExcerpt(original, exact, to)
   }
   // iterate by code point (emoji are symbols too); idx maps each code unit of `flat` back to `original`
-  let target = ''
-  for (const ch of e) if (!LOOSE.test(ch)) target += ch
+  const target = looseText(e)
   if (target.length < 12) return null
   const idx: number[] = []
   let flat = ''

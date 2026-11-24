@@ -2,7 +2,7 @@ import { serveStatic } from '@hono/node-server/serve-static'
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { cors } from 'hono/cors'
-import type { ChatTurn, Health, Media, MemoryItem } from '../shared/types.ts'
+import type { CandidateResult, ChatTurn, Health, Media, MemoryItem, StoryMatch } from '../shared/types.ts'
 import { config, llmLive, zhihuLive } from './config.ts'
 import { fixtureObjects } from './fixtures.ts'
 import { MEDIA, TITLE_MAX, findCandidates, identify, pick, reply } from './pipeline.ts'
@@ -52,6 +52,22 @@ async function readBody<T>(c: Context): Promise<T> {
 const strings = (x: unknown, max: number, len: number) =>
   Array.isArray(x) ? x.filter((s): s is string => typeof s === 'string').slice(0, max).map((s) => s.slice(0, len)) : []
 
+// A 60-unit title plus the full 20-unit artist and 的《》 still identifies a same-name song.
+const searchNames = (x: unknown, tiered: boolean) => {
+  if (!tiered) return strings(x, 3, NAME_MAX)
+  return strings(x, 3, NAME_MAX + 3).map(n =>
+    /^.{1,20}的《.{1,60}》$/u.test(n) ? n : n.slice(0, NAME_MAX))
+}
+
+function readMatch(raw: unknown, media: Media): StoryMatch | undefined {
+  if (raw === undefined) return
+  if (!raw || typeof raw !== 'object') throw new ApiError('invalid_request')
+  const { kind, topic } = raw as Partial<StoryMatch>
+  if ((kind !== 'exact' && kind !== 'category' && kind !== 'prototype') || (media && kind !== 'exact')
+    || typeof topic !== 'string' || !topic.trim() || topic.trim().length > TITLE_MAX) throw new ApiError('invalid_request')
+  return { kind, topic: topic.trim() }
+}
+
 const memoryOf = (x: unknown): MemoryItem[] =>
   Array.isArray(x)
     ? x
@@ -66,40 +82,40 @@ app.get('/api/health', (c) =>
 
 app.post('/api/identify', async (c) => {
   const t = Date.now()
-  const { image, images, hint, note } = await readBody<{ image?: string; images?: unknown; hint?: string; note?: unknown }>(c)
+  const { image, images, hint, note, matchMode } = await readBody<{ image?: string; images?: unknown; hint?: string; note?: unknown; matchMode?: unknown }>(c)
   const isImage = (x: unknown): x is string => typeof x === 'string' && /^data:image\/(jpeg|png|webp);base64,/.test(x)
   if (!isImage(image)) throw new ApiError('invalid_request', undefined, '没收到图片')
   const extra = Array.isArray(images) ? images.filter(isImage).slice(0, 2) : [] // more shots of the same scene
   const line = typeof note === 'string' ? note.trim().slice(0, 100) : ''
-  const result = await identify([image, ...extra], typeof hint === 'string' ? hint : undefined, undefined, line, c.get('time'))
+  const result = await identify([image, ...extra], typeof hint === 'string' ? hint : undefined, undefined, line, c.get('time'), matchMode === 'tiered-v1' ? matchMode : undefined)
   console.log(`[identify] ${Date.now() - t}ms imgs=${1 + extra.length}${line ? ' +note' : ''} kind=${result.kind}${result.media ? `/${result.media}` : ''} label=${result.label} names=${result.queryNames.join('/')}`)
   return c.json({ ok: true, ...result })
 })
 
 app.post('/api/candidates', async (c) => {
   const t = Date.now()
-  const body = await readBody<{ names?: unknown; exclude?: unknown }>(c)
-  const names = strings(body.names, 3, NAME_MAX).map(n => n.trim()).filter(Boolean) // a song searches as "歌名 歌手"
+  const body = await readBody<{ names?: unknown; exclude?: unknown; matchMode?: unknown }>(c)
+  const names = searchNames(body.names, body.matchMode === 'tiered-v1').map(n => n.trim()).filter(Boolean) // a song searches as "歌名 歌手"
   if (!names.length) throw new ApiError('invalid_request', undefined, '缺少物品名')
   const exclude = Array.isArray(body.exclude)
     ? [...new Set(body.exclude.filter((id): id is string => typeof id === 'string').map((id) => id.slice(0, 300)).reverse())].slice(0, 500)
     : []
-  const { candidates, usedName, queries, partial } = await findCandidates(names, exclude, c.get('time'))
+  const { candidates, usedName, queries, partial, attemptedNames, hasUndelivered } = await findCandidates(names, exclude, c.get('time'))
   if (partial) c.header('X-Search-Partial', '1')
   console.log(`[candidates] ${Date.now() - t}ms name=${usedName} n=${candidates.length} partial=${partial}`)
-  return c.json({ ok: true, candidates, usedName, queries })
+  return c.json<CandidateResult & { ok: true }>({ ok: true, candidates, usedName, queries, searchMeta: { attemptedNames, partial, hasUndelivered } })
 })
 
 app.post('/api/pick', async (c) => {
   const t = Date.now()
-  const body = await readBody<{ label?: string; names?: unknown; candidates?: unknown; memory?: unknown; scene?: unknown; media?: unknown; note?: unknown }>(c)
+  const body = await readBody<{ label?: string; names?: unknown; candidates?: unknown; memory?: unknown; scene?: unknown; media?: unknown; note?: unknown; match?: unknown }>(c)
   const label = typeof body.label === 'string' ? body.label.trim().slice(0, TITLE_MAX) : ''
   const candidates = readCandidates(body.candidates)
   if (!label) throw new ApiError('invalid_request', undefined, '缺少物品名')
   const scene = typeof body.scene === 'string' ? body.scene.slice(0, 60) : ''
   const media = MEDIA.includes(body.media as never) ? (body.media as Media) : ''
   const note = typeof body.note === 'string' ? body.note.trim().slice(0, 100) : ''
-  const result = await pick(label, strings(body.names, 3, NAME_MAX), candidates, scene, media, note, c.get('time')) // body.memory ignored on purpose (see pickMessages)
+  const result = await pick(label, searchNames(body.names, body.match !== undefined), candidates, scene, media, note, c.get('time'), readMatch(body.match, media)) // body.memory ignored on purpose (see pickMessages)
   console.log(`[pick] ${Date.now() - t}ms label=${label} chosen=${result.story ? result.story.url.split('?')[0] : 'none'} src=${result.story?.excerptSource ?? '-'}`)
   return c.json({ ok: true, ...result })
 })

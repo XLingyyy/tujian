@@ -20,6 +20,7 @@ export const config = {
   modelConcurrency: integer('MODEL_CONCURRENCY', 4),
   modelQueue: integer('MODEL_QUEUE_LIMIT', 2, 0),
   identifyAdmission: integer('IDENTIFY_ADMISSION_LIMIT', 6),
+  searchCacheBytes: integer('SEARCH_CACHE_BYTES', 8 * 1024 * 1024, 0),
   searchQueue: integer('SEARCH_QUEUE_LIMIT', 12, 0),
   queueWaitMs: integer('QUEUE_WAIT_MS', 3000),
   modelDeadlineMs: integer('MODEL_DEADLINE_MS', 40000),

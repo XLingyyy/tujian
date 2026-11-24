@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before } from 'node:test'
@@ -33,10 +34,10 @@ export function isolate(overrides: Record<string, string> = {}) {
   writeFileSync(join(dir, 'data/fixtures.json'), JSON.stringify({ objects: { 杯子: [
     { ...sample(), live: true, label: { usable: true, quote: sample().text.slice(0, 40) } },
   ] } }))
-  after(() => {
+  after(async () => {
     process.chdir(cwd)
     process.loadEnvFile = loadEnvFile
-    rmSync(dir, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 })
+    await rm(dir, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 })
   })
   return dir
 }
