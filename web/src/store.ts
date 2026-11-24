@@ -1,5 +1,5 @@
 import { get, update } from 'idb-keyval'
-import type { ChatTurn, MemoryItem, Story } from '../../shared/types.ts'
+import type { ChatTurn, MemoryItem, Mood, Story, StoryMatch } from '../../shared/types.ts'
 
 // Everything personal lives on the user's device (IndexedDB). The server keeps no user data,
 // which is also why the app needs no database.
@@ -21,6 +21,8 @@ export interface SavedCard {
   answer?: string // cards saved before 2026-11-18 (one answer, one reply); new cards use `talk`
   reply?: string
   memoryNote?: string
+  match?: StoryMatch // the layer the story was found in; category / prototype = one step back from the photo (2026-11-24)
+  mood?: Mood // the story's mood as 刘看山 read it; picks his pose
 }
 
 const KEY = 'cards.v1'

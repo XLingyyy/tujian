@@ -29,7 +29,7 @@ export function CardReveal({ card, flipped, unsaved, onFlip }: { card: SavedCard
     >
       <div className="reveal-inner">
         <div className="reveal-front" aria-hidden={!flipped}>
-          <StoryCard no={card.no} date={card.createdAt} label={card.label} photo={card.photo} photos={card.photos} story={card.story} stamp={flipped} unsaved={unsaved} />
+          <StoryCard no={card.no} date={card.createdAt} label={card.label} photo={card.photo} photos={card.photos} story={card.story} stamp={flipped} unsaved={unsaved} match={card.match} />
         </div>
         <div className="reveal-back" aria-hidden={flipped}>
           <Sprig className="env-sprig" />

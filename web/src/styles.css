@@ -1732,3 +1732,11 @@ svg {
   flex: none;
   color: var(--accent);
 }
+
+/* the story was found one step back from the photo (category / prototype): said on the card itself */
+.card-match {
+  margin: 8px 0 -4px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--card-muted);
+}

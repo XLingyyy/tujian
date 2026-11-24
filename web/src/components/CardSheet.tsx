@@ -96,6 +96,7 @@ export function CardSheet({ cards, id, unsaved, onFlush, onNav, onClose }: Props
             photos={card.photos}
             story={card.story}
             unsaved={unsaved.has(card.id)}
+            match={card.match}
           />
           {unsaved.has(card.id) ? <UnsavedNote onFlush={onFlush} /> : null}
           <div className="backside">

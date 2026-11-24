@@ -1,4 +1,7 @@
-import type { ApiResponse, Candidate, ChatTurn, Health, IdentifyResult, Media, MemoryItem, PickResult, ReplyResult } from '../../shared/types.ts'
+import type { ApiResponse, Candidate, CandidateResult, ChatTurn, Health, IdentifyResult, MatchMode, Media, MemoryItem, PickResult, ReplyResult, StoryMatch } from '../../shared/types.ts'
+
+/** The search protocol this page speaks: exact names first, then at most one step back (2026-11-24). */
+export const MATCH_MODE: MatchMode = 'tiered-v1'
 
 export class ApiError extends Error {
   constructor(
@@ -108,17 +111,18 @@ export function ready(): Promise<Health | null> {
 export const api = {
   /** images[0] is the main shot; the rest are more of the same scene. `note`: the user's optional line. */
   identify: (images: string[], hint?: string, note = '') =>
-    post<IdentifyResult>('/api/identify', { image: images[0], images: images.slice(1), hint, note }),
+    post<IdentifyResult>('/api/identify', { image: images[0], images: images.slice(1), hint, note, matchMode: MATCH_MODE }),
   /** `partial`: one of the searches failed (X-Search-Partial), so "no story" may only mean "not searched yet". */
   candidates: async (names: string[], exclude: string[]) => {
     let partial = false
-    const r = await post<{ candidates: Candidate[]; usedName: string; queries: string[] }>('/api/candidates', { names, exclude }, undefined, (h) => {
+    const r = await post<CandidateResult>('/api/candidates', { names, exclude, matchMode: MATCH_MODE }, undefined, (h) => {
       partial = h.get('X-Search-Partial') === '1'
     })
-    return { ...r, partial }
+    return { ...r, partial: partial || !!r.searchMeta?.partial }
   },
-  pick: (label: string, names: string[], candidates: Candidate[], scene = '', media: Media = '', note = '') =>
-    post<PickResult>('/api/pick', { label, names, candidates, scene, media, note }),
+  /** `match`: which layer this batch is judged against (tiered search); omitted for a server without a search plan. */
+  pick: (label: string, names: string[], candidates: Candidate[], scene = '', media: Media = '', note = '', match?: StoryMatch) =>
+    post<PickResult>('/api/pick', { label, names, candidates, scene, media, note, ...(match && { match }) }),
   reply: (label: string, excerpt: string, turns: ChatTurn[], memory: MemoryItem[], note = '') =>
     post<ReplyResult>('/api/reply', { label, excerpt, turns: turns.map(({ by, text }) => ({ by, text })), memory, note }),
 }

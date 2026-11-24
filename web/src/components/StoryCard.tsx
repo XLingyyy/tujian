@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { Story } from '../../../shared/types.ts'
+import type { Story, StoryMatch } from '../../../shared/types.ts'
 import { rarity } from '../store.ts'
 import { dateOf, Icon, pad3, Stamp, tierIcon, Waves } from './Art.tsx'
 
@@ -14,10 +14,18 @@ interface Props {
   story: Story
   stamp?: boolean // the card has just been turned over: the postage stamp shows, then 已收录 is stamped
   unsaved?: boolean // only in this page's memory (IndexedDB refused it): 暂存, not 已收录
+  match?: StoryMatch // found one step back from the photo: the card says so instead of passing it off as an exact match
+}
+
+/** e.g. 照片拍的是澳门巴黎人铁塔，这段故事发生在它的原型埃菲尔铁塔 */
+export function matchLine(label: string, match?: StoryMatch) {
+  if (!match || match.kind === 'exact' || !match.topic) return ''
+  return match.kind === 'prototype' ? `照片拍的是${label}，这段故事发生在它的原型${match.topic}` : `还没人讲过${label}，这段讲的是${match.topic}`
 }
 
 /** The collectible, as a letter: the user's own photo + a stranger's words, verbatim, with credit and a way back to them. */
-export function StoryCard({ no, date, label, photo, photos, story, stamp, unsaved }: Props) {
+export function StoryCard({ no, date, label, photo, photos, story, stamp, unsaved, match }: Props) {
+  const step = matchLine(label, match)
   const r = rarity(story.votes)
   const y = year(story.editTime)
   return (
@@ -41,6 +49,7 @@ export function StoryCard({ no, date, label, photo, photos, story, stamp, unsave
         <Stamp r={r} votes={story.votes} size="lg" className="card-stamp" />
       </div>
       <h2 className={`card-label${label.length > 10 ? ' card-label-long' : ''}`}>{label}</h2>
+      {step ? <p className="card-match">{step}</p> : null}
       <blockquote className={`excerpt${story.excerptTruncated ? ' excerpt-cut' : ''}`}>{story.excerpt}</blockquote>
       {/* the quote stops mid-sentence; said outside the quote so the quote stays the author's exact words (review 2026-11-24 B14) */}
       {story.excerptTruncated ? <p className="excerpt-more">节选未完，原文还有后续</p> : null}
