@@ -208,6 +208,32 @@ npx tsx scripts/eval-pick.ts # 用研究标注评测"挑故事"提示词（需�
   - 预置四档稀有度和长标题的截图脚本在 scratchpad（`ui/seed-shot.mjs`）；
   - 存储、切页、压缩相关的回归测试全部重跑通过。
 
+## 打磨第 1 轮（2026-11-24）
+
+流程：网页 GPT 出方案并审查（`../打磨1.md`）→ Codex 复核（`../research/codex_polish1_review.md`）→ 合并计划（`../research/polish1_plan.md`）→ 后端由 Codex 实施（`../research/codex_polish1_backend_1_4_report.md`），前端由 Claude Code 实施。
+
+- **后端（工作单 1–4，提交 `e317512`，线上 tujian-017）**
+  - `/api/health` 不计入限流；`NODE_ENV=production` 且缺任一密钥时，四个 POST 返回 `service_unavailable`；
+  - 知乎信号量 FIFO 移交，同查询合并在途请求；
+  - 模型并发门默认 4，有短队列，按尝试计数；
+  - 新增错误码：`server_busy`、`budget_exhausted`、`service_unavailable`、`upstream_timeout`、`upstream_invalid`、`invalid_request`；
+  - 回传候选逐字段校验（不做签名）；
+  - 摘录被裁短时读后感换中性句；半句截断标 `excerptTruncated`。
+  - 所有阈值是环境变量，见 `.env.example`。测试：`npm run test:server`（假上游，无需密钥）。
+- **前端 P0（提交 `45ef864`）**
+  - 预热和重试：`api.ts` 的 `ready()` 会退避重试约 45 秒，扫描先等它就绪；出错页有「用这些照片再试一次」，同一组照片已识别成功时不重复识图；
+  - 存储失败时卡片盖「暂存」，提供「再存一次」；
+  - 用 `id.ts` 兼容没有 `randomUUID` 的环境；
+  - 金卡文案改为「在你之前，还没有人为它点过赞」；
+  - 引文外显示「节选未完」。
+  - 前端回归脚本在会话 scratchpad（`p0-test.mjs`：拦截 `/api/*` 模拟 429、503 HTML、存储失败）。
+- **实测**：
+  - `eval-pick` 两轮 26/27（错的都是「苹果」：水果和 iPod 同名），原文率 27/27 和 26/26，p50 2.5–2.8s；
+  - `eval-live` 31 张，29 张出卡（生椰拿铁、澳门巴黎人没出），中位 5.8s；
+  - 线上旧请求格式 6/6 出卡，AiWorks 来源的 CORS 正常，单次扫描加一轮回复 8–10.6s。
+- **代价**：中性读后感「有人这样记得 X。」从约 0–4% 升到约 10–15%。下一批用 `noteEvidence`（读后感依据的原文片段仍在最终摘录里才保留）挽回。
+- 线上实例已是最少 1 / 最多 1（用户 11-24 设置），冷启动的 503 不会再出现；前端预热作为兜底。
+
 ## 打磨待办（用户确认先不修，打磨阶段再做）
 
 - **"没找到"体验**（用户实测 2026-11-18：生椰拿铁，等了一会儿后说没找到亲身经历）。新潮或具体的东西（生椰拿铁 2021 年后才流行）很少有人写亲历；两轮搜索加挑选要 15 秒左右，最后只得到一句"没找到"。思路：
