@@ -61,6 +61,17 @@ export const seenFrom = (cards: SavedCard[]): string[] => cards.map((c) => c.sto
 /** Distinct things photographed (a scan can yield several cards via "再找一个人"). */
 export const thingsCount = (cards: SavedCard[]) => new Set(cards.map((c) => c.scanId ?? c.id)).size
 
+/**
+ * The card says so when its story was found one step back from the photo (card, album, share picture):
+ * e.g. 照片拍的是澳门巴黎人铁塔，这段故事发生在它的原型埃菲尔铁塔. Empty for an exact match or an old card.
+ */
+export function matchLine(label: string, match?: StoryMatch) {
+  if (!match || match.kind === 'exact' || !match.topic) return ''
+  if (match.kind === 'prototype') return `照片拍的是${label}，这段故事发生在它的原型${match.topic}`
+  if ((match.kind as string) === 'similar') return `还没人讲过《${label}》，这段讲的是一首相似的歌：${match.topic}`
+  return `还没人讲过${label}，这段讲的是${match.topic}`
+}
+
 export type Tier = 'gold' | 'blue' | 'green' | 'plain'
 
 /** Fewer upvotes = the rarer find. On 229 real cards (2026-11-18): 鲜为人知 54%, 未被发现 22%, 小有回响 18%,

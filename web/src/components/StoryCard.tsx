@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { Story, StoryMatch } from '../../../shared/types.ts'
-import { rarity } from '../store.ts'
+import { matchLine, rarity } from '../store.ts'
 import { dateOf, Icon, pad3, Stamp, tierIcon, Waves } from './Art.tsx'
 
 const year = (t: number) => (t > 0 ? new Date(t * 1000).getFullYear() : null)
@@ -17,11 +17,6 @@ interface Props {
   match?: StoryMatch // found one step back from the photo: the card says so instead of passing it off as an exact match
 }
 
-/** e.g. 照片拍的是澳门巴黎人铁塔，这段故事发生在它的原型埃菲尔铁塔 */
-export function matchLine(label: string, match?: StoryMatch) {
-  if (!match || match.kind === 'exact' || !match.topic) return ''
-  return match.kind === 'prototype' ? `照片拍的是${label}，这段故事发生在它的原型${match.topic}` : `还没人讲过${label}，这段讲的是${match.topic}`
-}
 
 /** The collectible, as a letter: the user's own photo + a stranger's words, verbatim, with credit and a way back to them. */
 export function StoryCard({ no, date, label, photo, photos, story, stamp, unsaved, match }: Props) {

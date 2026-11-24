@@ -1,6 +1,7 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { SavedCard } from '../store.ts'
 import { Icon } from './Art.tsx'
+import { ShareSheet } from './ShareSheet.tsx'
 import { StoryCard, UnsavedNote } from './StoryCard.tsx'
 
 /**
@@ -23,6 +24,7 @@ export function CardSheet({ cards, id, unsaved, onFlush, onNav, onClose }: Props
   const prev = list[i - 1]
   const next = list[i + 1]
   const touch = useRef<{ x: number; y: number } | null>(null)
+  const [sharing, setSharing] = useState(false)
   const scroller = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -59,6 +61,10 @@ export function CardSheet({ cards, id, unsaved, onFlush, onNav, onClose }: Props
         <button className="bar-btn" onClick={onClose}>
           <Icon name="close" />
           收起
+        </button>
+        <button className="bar-btn" onClick={() => setSharing(true)}>
+          <Icon name="envelope" />
+          分享
         </button>
         <span className="sheet-pos">
           {i + 1} / {list.length}
@@ -140,6 +146,7 @@ export function CardSheet({ cards, id, unsaved, onFlush, onNav, onClose }: Props
           </button>
         </div>
       </div>
+      {sharing ? <ShareSheet card={card} onClose={() => setSharing(false)} /> : null}
     </div>
   )
 }

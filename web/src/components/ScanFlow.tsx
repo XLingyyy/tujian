@@ -11,6 +11,7 @@ import { Kanshan, poseFor, type Mood } from './Kanshan.tsx'
 import { Peek } from './Peek.tsx'
 import { Recent } from './Recent.tsx'
 import { MAX_SHOTS, Stager, type Shot } from './Stager.tsx'
+import { ShareSheet } from './ShareSheet.tsx'
 import { UnsavedNote } from './StoryCard.tsx'
 
 type Phase = 'idle' | 'staging' | 'looking' | 'named' | 'searching' | 'picking' | 'reveal' | 'done' | 'refused' | 'error'
@@ -93,7 +94,8 @@ export function ScanFlow({ cards, health, ready, unsaved, onFlush, onSave, onUpd
   const [chatClosed, setChatClosed] = useState(false)
   const [mockHint, setMockHint] = useState('')
   const [retrying, setRetrying] = useState(false)
-  const [stepBack, setStepBack] = useState<StoryMatch>() // searching one step back (生椰拿铁 → 咖啡, a replica → its prototype)
+  const [stepBack, setStepBack] = useState<StoryMatch>()
+  const [sharing, setSharing] = useState(false) // searching one step back (生椰拿铁 → 咖啡, a replica → its prototype)
 
   const mock = health?.llm === 'mock'
   const busy = phase === 'looking' || phase === 'named' || phase === 'searching' || phase === 'picking'
@@ -492,6 +494,11 @@ export function ScanFlow({ cards, health, ready, unsaved, onFlush, onSave, onUpd
 
       {!busy && phase !== 'staging' && phase !== 'reveal' && !chatOpen && !replying ? (
         <div className="actions">
+          {phase === 'done' && card && chatOver ? (
+            <button className="btn soft" onClick={() => setSharing(true)}>
+              把这封信分享出去
+            </button>
+          ) : null}
           {phase === 'done' && card && chatOver && ctx.current ? (
             <button className="btn soft" disabled={processing} onClick={() => void another()}>
               再找一个人讲{label}
@@ -517,6 +524,8 @@ export function ScanFlow({ cards, health, ready, unsaved, onFlush, onSave, onUpd
           </button>
         </div>
       ) : null}
+
+      {sharing && card ? <ShareSheet card={card} onClose={() => setSharing(false)} /> : null}
 
       {phase === 'idle' && cards.length ? <Recent cards={cards} onOpen={onOpen} onAll={onAll} /> : null}
 
