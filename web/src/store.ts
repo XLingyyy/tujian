@@ -1,0 +1,71 @@
+import { get, update } from 'idb-keyval'
+import type { ChatTurn, MemoryItem, Story } from '../../shared/types.ts'
+
+// Everything personal lives on the user's device (IndexedDB). The server keeps no user data,
+// which is also why the app needs no database.
+
+export interface SavedCard {
+  id: string
+  no: number
+  createdAt: number
+  label: string
+  photo: string // small JPEG data URL (the main shot)
+  photos?: string[] // extra shots of the same scene, small JPEG data URLs
+  scanId?: string // cards found for the same scan ("再找一个人") share it
+  story: Story
+  note: string
+  question: string
+  remark?: string // 刘看山's first line when he saw the photo
+  userNote?: string // the user's own line at upload
+  talk?: ChatTurn[] // the after-card chat, starting with `question`
+  answer?: string // cards saved before 2026-11-18 (one answer, one reply); new cards use `talk`
+  reply?: string
+  memoryNote?: string
+}
+
+const KEY = 'cards.v1'
+
+export async function loadCards(): Promise<SavedCard[]> {
+  try {
+    return ((await get(KEY)) as SavedCard[] | undefined) ?? []
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Change the stored 图鉴 in one IndexedDB read-write transaction and return what was stored, or null when
+ * storage is unavailable (private mode / blocked: the caller keeps the session in memory). Reading the latest
+ * copy inside the transaction keeps two open tabs from overwriting each other's cards (review 2026-11-19).
+ */
+export async function commitCards(change: (stored: SavedCard[]) => SavedCard[]): Promise<SavedCard[] | null> {
+  let next: SavedCard[] | null = null
+  try {
+    await update<SavedCard[]>(KEY, (stored) => (next = change(stored ?? [])))
+    return next
+  } catch {
+    return null
+  }
+}
+
+/** Next card number, taken from the cards as stored at commit time (two scans finishing together get 1 and 2). */
+export const nextNo = (cards: SavedCard[]) => cards.reduce((m, c) => Math.max(m, c.no), 0) + 1
+
+export const memoryFrom = (cards: SavedCard[]): MemoryItem[] =>
+  cards.filter((c) => c.memoryNote).map((c) => ({ label: c.label, note: c.memoryNote! }))
+
+export const seenFrom = (cards: SavedCard[]): string[] => cards.map((c) => c.story.url.split('?')[0])
+
+/** Distinct things photographed (a scan can yield several cards via "再找一个人"). */
+export const thingsCount = (cards: SavedCard[]) => new Set(cards.map((c) => c.scanId ?? c.id)).size
+
+export type Tier = 'gold' | 'blue' | 'green' | 'plain'
+
+/** Fewer upvotes = the rarer find. On 229 real cards (2026-11-18): 鲜为人知 54%, 未被发现 22%, 小有回响 18%,
+ *  广为流传 7%. 未被发现 is the gold one: the user is the first to come across that story. */
+export function rarity(votes: number): { tier: string; key: Tier; line: string } {
+  if (votes <= 0) return { tier: '未被发现', key: 'gold', line: '还没有人为这段故事点过赞。你是第一个发现它的人' }
+  if (votes < 10) return { tier: '鲜为人知', key: 'plain', line: `在你之前，只有 ${votes} 个人点过赞` }
+  if (votes < 100) return { tier: '小有回响', key: 'green', line: `${votes} 个人为它点过赞` }
+  return { tier: '广为流传', key: 'blue', line: `已有 ${votes} 人点过赞` }
+}

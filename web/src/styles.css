@@ -1,0 +1,1696 @@
+/* 万物图鉴 · direction B「陌生人的来信」(research/design/, tokens from spec.md).
+   Light: clean personal letter paper. Dark: letters lit by a warm lamp in a dark room — the cards stay paper. */
+:root {
+  --page: #f8f7f2;
+  --surface: #fffdf7; /* panels on the page: bubbles, inputs, chat */
+  --paper: #fffdf7; /* letters and cards */
+  --paper-stamp: #fffcf3;
+  --corner: rgba(238, 229, 210, 0.95); /* photo corners */
+  --ink: #292b27;
+  --muted: #777369;
+  --line: #d9d5ca;
+  --rule: rgba(217, 213, 202, 0.75);
+  --card-ink: #292b27;
+  --card-muted: #777369;
+  --card-line: #d9d5ca;
+  --accent: #58765f;
+  --accent-bg: #58765f;
+  --accent-ink: #ffffff;
+  --accent-soft: #e8eee6;
+  --btn-line: #d9d5ca;
+  --gold: #b88732;
+  --gold-text: #7b5714;
+  --purple: #8c779c;
+  --green: #63836b;
+  --blue: #577fa2;
+  --zhihu: #1772f6;
+  --air-red: #d98e88;
+  --air-blue: #86a3cc;
+  --seal: #b5443a;
+  --sprig: #8fa48f;
+  --glow: #e5bb66;
+  --shadow: 0 3px 12px rgba(40, 35, 27, 0.08);
+  --shadow-lift: 0 12px 30px rgba(40, 35, 27, 0.16);
+  --serif: 'Songti SC', 'STSong', 'Noto Serif SC', 'Noto Serif CJK SC', 'Source Han Serif SC', SimSun, serif;
+  --sans: -apple-system, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif;
+  --num: Baskerville, 'Times New Roman', 'Noto Serif', serif;
+  /* paper grain, drawn by the browser (no texture image to download) */
+  --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.8' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .35 0 0 0 0 .28 0 0 0 0 .18 .1 0 0 0 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #1d202b;
+    --surface: #272b37;
+    --paper: #e9d9be;
+    --paper-stamp: #f3e8d2;
+    --corner: rgba(214, 196, 160, 0.96);
+    --ink: #f3ebdd;
+    --muted: #b9b1a4;
+    --line: #3d414d;
+    --rule: rgba(185, 177, 164, 0.18);
+    --card-ink: #352b23;
+    --card-muted: #75685a;
+    --card-line: #cdbda2;
+    --accent: #d5b17a;
+    --accent-bg: linear-gradient(180deg, #e8cb93, #c79f63);
+    --accent-ink: #2a2216;
+    --accent-soft: #343128;
+    --btn-line: rgba(213, 177, 122, 0.45);
+    --sprig: #8a9a7c;
+    --shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+    --shadow-lift: 0 16px 38px rgba(0, 0, 0, 0.45);
+    color-scheme: dark;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+  font-family: var(--sans);
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+button {
+  font: inherit;
+  color: inherit;
+}
+svg {
+  overflow: visible;
+}
+.icon {
+  width: 1.15em;
+  height: 1.15em;
+  flex: none;
+}
+.muted {
+  color: var(--muted);
+}
+.small {
+  font-size: 12px;
+}
+
+.app {
+  max-width: 480px;
+  margin: 0 auto;
+  min-height: 100dvh;
+  padding: 0 16px calc(84px + env(safe-area-inset-bottom));
+}
+
+/* ---------- header ---------- */
+.top {
+  position: relative;
+  text-align: center;
+  padding: 14px 0 6px;
+  transition: padding 0.26s ease-out;
+}
+.top h1 {
+  margin: 0;
+  font-family: var(--serif);
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: 6px;
+  text-indent: 6px;
+  transition: font-size 0.26s ease-out;
+}
+.top-sub {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin: 2px 0 0;
+  font-family: var(--serif);
+  font-size: 12px;
+  letter-spacing: 3px;
+  color: var(--muted);
+}
+.top-sub::before,
+.top-sub::after {
+  content: '';
+  width: 22px;
+  height: 1px;
+  background: var(--line);
+}
+.top-sprig {
+  position: absolute;
+  left: -8px;
+  top: 4px;
+  width: 52px;
+  height: 52px;
+  color: var(--sprig);
+  opacity: 0.7;
+  pointer-events: none;
+  transition: all 0.26s ease-out;
+}
+.top-waves {
+  position: absolute;
+  right: 0;
+  top: 16px;
+  width: 44px;
+  color: var(--muted);
+  opacity: 0.32;
+  pointer-events: none;
+  transition: all 0.26s ease-out;
+}
+/* home, nothing going on: the big title */
+.app:has(.scan-wrap:not([hidden]) .scan[data-phase='idle']) .top {
+  padding: 30px 0 10px;
+}
+.app:has(.scan-wrap:not([hidden]) .scan[data-phase='idle']) .top h1 {
+  font-size: 36px;
+  letter-spacing: 8px;
+  text-indent: 8px;
+}
+.app:has(.scan-wrap:not([hidden]) .scan[data-phase='idle']) .top-sub {
+  margin-top: 8px;
+  font-size: 14px;
+}
+.app:has(.scan-wrap:not([hidden]) .scan[data-phase='idle']) .top-sub::before,
+.app:has(.scan-wrap:not([hidden]) .scan[data-phase='idle']) .top-sub::after {
+  width: 30px;
+}
+.app:has(.scan-wrap:not([hidden]) .scan[data-phase='idle']) .top-sprig {
+  left: -12px;
+  top: 2px;
+  width: 92px;
+  height: 92px;
+}
+.app:has(.scan-wrap:not([hidden]) .scan[data-phase='idle']) .top-waves {
+  top: 30px;
+  width: 64px;
+}
+
+/* ---------- 刘看山 ---------- */
+.kanshan {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  margin: 16px 0 4px;
+}
+.kanshan img {
+  flex: none;
+  user-select: none;
+}
+.bubble {
+  position: relative;
+  margin: 0 0 18px;
+  padding: 12px 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  font-family: var(--serif);
+  font-size: 15px;
+  line-height: 1.75;
+  animation: rise 0.28s ease-out;
+}
+.bubble::before {
+  content: '';
+  position: absolute;
+  left: -7px;
+  bottom: 16px;
+  width: 12px;
+  height: 12px;
+  background: var(--surface);
+  border-left: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  transform: rotate(45deg);
+}
+
+/* ---------- buttons ---------- */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 0;
+  border-radius: 12px;
+  padding: 11px 18px;
+  font-size: 15px;
+  cursor: pointer;
+  transition:
+    transform 0.12s ease-out,
+    filter 0.12s ease-out;
+}
+.btn:active:not(:disabled) {
+  transform: scale(0.98);
+  filter: brightness(0.94);
+}
+.btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.btn.primary {
+  background: var(--accent-bg);
+  color: var(--accent-ink);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    var(--shadow);
+}
+.btn.big {
+  min-height: 54px;
+  font-family: var(--serif);
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 3px;
+}
+.btn.big .icon {
+  width: 22px;
+  height: 22px;
+}
+.btn.outline {
+  min-height: 48px;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--btn-line);
+  font-family: var(--serif);
+}
+.btn.ghost {
+  background: transparent;
+  color: var(--muted);
+}
+.btn.soft {
+  min-height: 48px;
+  background: transparent;
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  font-family: var(--serif);
+  font-weight: 700;
+}
+.btn.grow {
+  flex: 1;
+  font-weight: 700;
+}
+.btn.small {
+  padding: 4px 10px;
+  font-size: 13px;
+  border-radius: 8px;
+}
+.actions {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  margin-top: 16px;
+}
+.row {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 10px;
+}
+.devbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 18px;
+  padding: 8px 10px;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.devbar select {
+  font: inherit;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+/* ---------- a photo held by four paper corners ---------- */
+.mount {
+  position: relative;
+  border-radius: 3px;
+  background: var(--line);
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.14),
+    0 6px 16px rgba(40, 35, 27, 0.12);
+}
+.mount img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 3px;
+}
+.mount::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  pointer-events: none;
+  z-index: 2;
+  background:
+    linear-gradient(135deg, var(--corner) 50%, transparent 50%) top left / 22px 22px no-repeat,
+    linear-gradient(225deg, var(--corner) 50%, transparent 50%) top right / 22px 22px no-repeat,
+    linear-gradient(45deg, var(--corner) 50%, transparent 50%) bottom left / 22px 22px no-repeat,
+    linear-gradient(315deg, var(--corner) 50%, transparent 50%) bottom right / 22px 22px no-repeat;
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.16));
+}
+
+/* ---------- photo while 刘看山 looks ---------- */
+.preview {
+  aspect-ratio: 4 / 3;
+  transform: rotate(-0.6deg);
+}
+.preview-label {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  z-index: 3;
+  max-width: calc(100% - 28px);
+  padding: 5px 14px;
+  border-radius: 4px;
+  background: var(--paper);
+  color: var(--card-ink);
+  font-family: var(--serif);
+  font-size: 15px;
+  font-weight: 700;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+  animation: pop 0.35s ease-out;
+}
+.preview-count {
+  position: absolute;
+  left: 14px;
+  top: 14px;
+  z-index: 3;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.5);
+  color: #fff;
+  font-size: 13px;
+}
+.preview.scanning::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-radius: 3px;
+  background: linear-gradient(180deg, transparent 0%, color-mix(in srgb, var(--accent) 26%, transparent) 46%, rgba(255, 255, 255, 0.6) 50%, transparent 54%);
+  background-size: 100% 220%;
+  animation: scan 1.6s ease-in-out infinite;
+}
+
+/* ---------- the card: a letter ---------- */
+.card {
+  --tint: var(--purple);
+  --frame: color-mix(in srgb, var(--tint) 70%, var(--paper));
+  position: relative;
+  padding: 16px 18px 22px;
+  color: var(--card-ink);
+  background: var(--grain), var(--paper);
+  border: 1.5px solid var(--frame);
+  border-radius: 14px;
+  box-shadow:
+    inset 0 0 0 4px var(--paper),
+    inset 0 0 0 5px color-mix(in srgb, var(--frame) 50%, transparent),
+    var(--shadow-lift);
+  animation: rise 0.45s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.card-green {
+  --tint: var(--green);
+}
+.card-blue {
+  --tint: var(--blue);
+}
+.card-gold {
+  --tint: var(--gold);
+  border: 3px solid transparent;
+  background:
+    var(--grain) padding-box,
+    linear-gradient(var(--paper), var(--paper)) padding-box,
+    linear-gradient(125deg, #e6c26b, #fff1c2 18%, #f2cfd8 30%, #c9963a 44%, #f6e2a4 58%, #cfe7de 70%, #b9862f 84%, #f1d88f) border-box;
+  box-shadow:
+    inset 0 0 0 4px var(--paper),
+    inset 0 0 0 5px rgba(184, 135, 50, 0.45),
+    0 12px 32px rgba(184, 135, 50, 0.3);
+}
+.card-meta {
+  display: flex;
+  gap: 10px;
+  min-height: 18px;
+  margin: 0 0 12px;
+  font-family: var(--num);
+  font-size: 13px;
+  letter-spacing: 0.5px;
+  color: var(--card-muted);
+  font-variant-numeric: tabular-nums lining-nums;
+}
+.card-meta span + span {
+  padding-left: 10px;
+  border-left: 1px solid var(--card-line);
+}
+.card-figure {
+  position: relative;
+}
+.card-figure .mount {
+  aspect-ratio: 4 / 3;
+  margin-right: 16px;
+  transform: rotate(-0.5deg);
+}
+.card-stamp {
+  position: absolute;
+  top: -26px;
+  right: -10px;
+  z-index: 3;
+  transform: rotate(5deg);
+}
+.card-waves {
+  position: absolute;
+  top: -24px;
+  right: 74px;
+  width: 58px;
+  color: var(--card-muted);
+  opacity: 0.4;
+}
+.card-extras {
+  position: absolute;
+  left: 10px;
+  bottom: -16px;
+  z-index: 3;
+  display: flex;
+  gap: 6px;
+}
+.card-extras img {
+  width: 52px;
+  height: 52px;
+  object-fit: cover;
+  border: 3px solid #fff;
+  border-radius: 2px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+  transform: rotate(-4deg);
+}
+.card-extras img:nth-child(2) {
+  transform: rotate(3deg);
+}
+.card-label {
+  margin: 20px 0 0;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--card-line);
+  font-family: var(--serif);
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: 2px;
+  line-height: 1.35;
+}
+/* full work titles: "辉夜大小姐想让我告白：天才们的恋爱头脑战" wraps instead of being cut */
+.card-label-long {
+  font-size: 20px;
+  letter-spacing: 0.5px;
+}
+.excerpt {
+  position: relative;
+  margin: 14px 0;
+  padding: 0 0 0 24px;
+  font-family: var(--serif);
+  font-size: 16.5px;
+  line-height: 1.8;
+  white-space: pre-wrap;
+}
+.excerpt::before {
+  content: '\201C';
+  position: absolute;
+  left: -3px;
+  top: -8px;
+  font-family: Georgia, var(--serif);
+  font-size: 46px;
+  line-height: 1;
+  color: var(--tint);
+  opacity: 0.75;
+}
+.byline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+}
+.avatar {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  object-fit: cover;
+}
+.avatar-empty {
+  display: inline-block;
+  background: var(--card-line);
+}
+.year {
+  font-family: var(--num);
+  color: var(--card-muted);
+}
+.likes {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  font-size: 13px;
+  color: var(--card-muted);
+}
+.rarity-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 14px 0 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--tint) 9%, transparent);
+  border: 1px solid color-mix(in srgb, var(--tint) 30%, transparent);
+  font-family: var(--serif);
+  font-size: 14px;
+  line-height: 1.6;
+}
+.rarity-line .icon {
+  margin-top: 3px;
+  color: var(--tint);
+}
+.line-gold span {
+  color: var(--gold-text);
+  font-weight: 700;
+}
+.source {
+  display: inline-flex;
+  gap: 4px;
+  font-size: 14px;
+  color: var(--zhihu);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+}
+/* 已收录: the post office's stamp */
+.seal {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  display: grid;
+  place-items: center;
+  width: 84px;
+  height: 58px;
+  border: 2px solid var(--seal);
+  border-radius: 50%;
+  box-shadow:
+    inset 0 0 0 2.5px var(--paper),
+    inset 0 0 0 3.6px var(--seal);
+  color: var(--seal);
+  font-family: var(--serif);
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 2px;
+  opacity: 0.8;
+  transform: rotate(-16deg);
+  pointer-events: none;
+}
+.landing .card-stamp {
+  animation: stamp-in 0.45s cubic-bezier(0.2, 1.3, 0.4, 1) 0.55s both;
+}
+.landing .seal {
+  animation: seal-in 0.38s cubic-bezier(0.2, 1.3, 0.4, 1) 0.95s both;
+}
+
+/* ---------- stamps (rarity) and album tiles share the perforated paper ---------- */
+.stamp,
+.tile {
+  --r: 3px;
+  --sp: var(--paper-stamp);
+  background:
+    radial-gradient(var(--r), #0000 97%, var(--sp)) round calc(-1.5 * var(--r)) calc(-1.5 * var(--r)) / calc(3 * var(--r)) calc(3 * var(--r)),
+    linear-gradient(var(--sp) 0 0) no-repeat 50% / calc(100% - 3 * var(--r)) calc(100% - 3 * var(--r));
+}
+.stamp {
+  display: inline-block;
+  padding: 6px;
+  color: var(--tint);
+  filter: drop-shadow(0 1px 1.5px rgba(40, 30, 15, 0.3));
+}
+.stamp-plain {
+  --tint: var(--purple);
+}
+.stamp-green {
+  --tint: var(--green);
+}
+.stamp-blue {
+  --tint: var(--blue);
+}
+.stamp-gold {
+  --tint: #7a5512;
+  --sp: #fff8e3;
+}
+.stamp-face {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--tint) 13%, #fffdf7);
+  border: 1px solid color-mix(in srgb, var(--tint) 45%, transparent);
+  font-family: var(--serif);
+  line-height: 1.2;
+  text-align: center;
+}
+.stamp .motif {
+  flex: none;
+}
+.stamp-name {
+  font-weight: 800;
+}
+.stamp-sub {
+  font-family: var(--num);
+  white-space: nowrap;
+}
+.stamp-lg .stamp-face {
+  width: 78px;
+  height: 92px;
+  gap: 3px;
+}
+.stamp-lg .motif {
+  width: 40px;
+  height: 32px;
+}
+.stamp-lg .stamp-name {
+  font-size: 14px;
+}
+.stamp-lg .stamp-sub {
+  font-size: 10.5px;
+}
+.stamp-md .stamp-face {
+  width: 60px;
+  height: 66px;
+  gap: 4px;
+  padding: 0 4px;
+}
+.stamp-md .stamp-name {
+  font-size: 14px;
+}
+.stamp-md .stamp-sub {
+  font-size: 10px;
+}
+.stamp-sm {
+  --r: 2px;
+  padding: 4px;
+}
+.stamp-sm .stamp-face {
+  width: 30px;
+  height: 34px;
+}
+.stamp-sm .motif {
+  width: 22px;
+  height: 18px;
+}
+/* gold: foil, a laurel, 首日封 */
+.stamp-gold .stamp-face {
+  background: linear-gradient(135deg, #f7e7a8 0%, #e2b85a 28%, #fbefc4 50%, #d4a243 72%, #f0d58c 100%);
+  background-size: 240% 240%;
+  border-color: rgba(122, 85, 18, 0.45);
+  animation: foil 3.2s ease-in-out infinite alternate;
+}
+.stamp-gold .motif {
+  position: absolute;
+  inset: 8% 6% 20%;
+  width: auto;
+  height: auto;
+  opacity: 0.7;
+}
+.stamp-gold.stamp-sm .motif {
+  inset: 6%;
+}
+.stamp-gold .stamp-name {
+  position: relative;
+  margin-top: -10px;
+  font-size: 15px;
+  letter-spacing: 1px;
+}
+.stamp-gold.stamp-md .stamp-name {
+  margin-top: 0;
+  font-size: 13px;
+}
+.stamp-gold.stamp-md .motif {
+  inset: 6%;
+}
+.stamp-gold .stamp-sub {
+  position: absolute;
+  bottom: 5px;
+  font-family: var(--serif);
+  font-size: 9px;
+  letter-spacing: 1px;
+}
+
+/* ---------- the reveal: the letter arrives sealed, its glow tells the rarity, a tap opens it ---------- */
+.reveal {
+  perspective: 1400px;
+  cursor: pointer;
+  animation: drop 0.65s cubic-bezier(0.2, 1.2, 0.35, 1) both;
+}
+.reveal.flipped {
+  cursor: default;
+}
+.reveal-inner {
+  position: relative;
+  transform-style: preserve-3d;
+  transition: transform 0.7s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.reveal.flipped .reveal-inner {
+  transform: rotateY(180deg);
+}
+.reveal:not(.flipped) .reveal-inner {
+  animation: nudge 3s ease-in-out 1.6s infinite;
+}
+.reveal-front,
+.reveal-back {
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+}
+.reveal-front {
+  transform: rotateY(180deg);
+}
+.reveal .card {
+  animation: none;
+}
+.reveal-back {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: 14px;
+  color: var(--card-ink);
+  border: 7px solid transparent;
+  background:
+    var(--grain) padding-box,
+    linear-gradient(var(--paper), var(--paper)) padding-box,
+    repeating-linear-gradient(-45deg, var(--air-red) 0 9px, var(--paper) 9px 15px, var(--air-blue) 15px 24px, var(--paper) 24px 30px) border-box;
+  box-shadow: var(--shadow-lift);
+}
+.fx-gold .reveal-back {
+  animation: glow-gold 2.2s ease-in-out infinite;
+}
+.fx-green .reveal-back {
+  box-shadow:
+    0 0 0 1.5px var(--green),
+    0 0 30px color-mix(in srgb, var(--green) 50%, transparent);
+}
+.fx-blue .reveal-back {
+  box-shadow:
+    0 0 0 1.5px var(--blue),
+    0 0 30px color-mix(in srgb, var(--blue) 50%, transparent);
+}
+.fx-plain .reveal-back {
+  box-shadow:
+    0 0 0 1.5px color-mix(in srgb, var(--purple) 70%, transparent),
+    0 0 24px color-mix(in srgb, var(--purple) 35%, transparent);
+}
+.env-sprig {
+  position: absolute;
+  left: 2px;
+  top: 4px;
+  width: 96px;
+  height: 96px;
+  color: var(--sprig);
+  opacity: 0.8;
+}
+.env-head {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 9%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.env-head img {
+  width: 84px;
+  height: 84px;
+}
+.back-title {
+  margin: 8px 0 0;
+  font-family: var(--serif);
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: 8px;
+  text-indent: 8px;
+}
+.back-no {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 0 0;
+  font-family: var(--num);
+  font-size: 19px;
+  letter-spacing: 1px;
+}
+.back-no svg {
+  width: 15px;
+  height: 26px;
+  color: var(--gold);
+}
+.env-flap {
+  position: absolute;
+  left: 0;
+  top: 44%;
+  width: 100%;
+  height: 56%;
+  color: var(--card-ink);
+}
+.env-postmark {
+  position: absolute;
+  right: 12%;
+  top: 46%;
+  width: 74px;
+  color: var(--card-muted);
+  opacity: 0.7;
+  transform: rotate(-10deg);
+}
+.env-seal {
+  position: absolute;
+  left: 50%;
+  top: 78.7%;
+  width: 62px;
+  height: 62px;
+  transform: translate(-50%, -50%);
+  filter: drop-shadow(0 3px 4px rgba(90, 60, 20, 0.35));
+}
+.back-hint {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 4.5%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin: 0;
+  font-family: var(--serif);
+  font-size: 15px;
+  letter-spacing: 4px;
+  color: var(--card-muted);
+  animation: breathe 2.2s ease-in-out infinite;
+}
+.back-hint::before,
+.back-hint::after {
+  content: '';
+  width: 28px;
+  height: 1px;
+  background: var(--card-line);
+}
+
+/* ---------- peek: the real Zhihu titles 刘看山 is reading ---------- */
+.peek {
+  margin-top: 16px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.peek-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 8px;
+  font-family: var(--serif);
+  font-size: 13px;
+  letter-spacing: 1px;
+  color: var(--muted);
+}
+.peek ul {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.peek li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+  font-size: 14px;
+  color: var(--muted);
+}
+.peek li span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.peek li i {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1.5px solid var(--line);
+}
+.peek li.reading {
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-weight: 600;
+}
+.peek li.reading i {
+  border-color: var(--accent);
+  background: radial-gradient(var(--accent) 0 3.5px, transparent 4px);
+}
+.peek ul:not(.peek-roll) li {
+  color: var(--ink);
+}
+.peek-roll {
+  animation: roll 0.38s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.peek.found {
+  border-color: var(--accent);
+  animation: pop 0.35s ease-out;
+}
+.peek-tick {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 2px 0 10px;
+  padding: 5px 14px 5px 10px;
+  border-radius: 3px;
+  background: #fbefc8;
+  color: #6d5212;
+  font-family: var(--serif);
+  font-weight: 700;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.12);
+  transform: rotate(-2deg);
+}
+.peek-chosen {
+  margin: 0;
+  font-family: var(--serif);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+/* ---------- staging: main shot, extras, the user's line ---------- */
+.stager {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-top: 4px;
+}
+.shot-main {
+  flex: none;
+  min-height: 0; /* a portrait photo must not stretch the 4:3 frame */
+  aspect-ratio: 4 / 3;
+  transform: rotate(-0.6deg);
+}
+.shot-tag {
+  position: absolute;
+  left: 14px;
+  top: 14px;
+  z-index: 3;
+  padding: 3px 10px;
+  border-radius: 3px;
+  background: var(--accent-bg);
+  color: var(--accent-ink);
+  font-family: var(--serif);
+  font-size: 13px;
+  font-weight: 700;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+}
+.shot-x {
+  position: absolute;
+  right: 8px;
+  top: 8px;
+  z-index: 4;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-size: 16px;
+  line-height: 28px;
+  cursor: pointer;
+}
+.shot-row {
+  display: flex;
+  gap: 12px;
+}
+.shot-mini {
+  position: relative;
+  flex: none;
+  width: 78px;
+  height: 78px;
+}
+.shot-pick {
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 4px solid #fff;
+  border-radius: 2px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+  cursor: pointer;
+  transform: rotate(-2deg);
+}
+.shot-mini + .shot-mini .shot-pick {
+  transform: rotate(2deg);
+}
+.shot-pick img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.shot-mini .shot-x {
+  right: -8px;
+  top: -8px;
+  width: 22px;
+  height: 22px;
+  font-size: 14px;
+  line-height: 22px;
+}
+.shot-add {
+  flex: 1;
+  display: flex;
+  gap: 8px;
+  min-height: 78px;
+}
+.shot-add button {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border: 1.5px dashed var(--line);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+.shot-add .icon {
+  width: 22px;
+  height: 22px;
+}
+.stager .hint {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+/* the user's line is written on ruled letter paper */
+.stager textarea,
+.chat textarea {
+  width: 100%;
+  padding: 6px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  font: inherit;
+  font-family: var(--serif);
+  font-size: 16px; /* prevents iOS zoom */
+  line-height: 30px;
+  color: var(--ink);
+  resize: none;
+  background:
+    linear-gradient(transparent 29px, var(--rule) 29px) 0 6px / 100% 30px local,
+    var(--surface);
+}
+.stager textarea:focus,
+.chat textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.stager .row {
+  margin-top: 0;
+}
+
+/* ---------- chat under the card ---------- */
+.chat {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.line {
+  margin: 0;
+  max-width: 84%;
+  padding: 10px 14px;
+  border-radius: 16px;
+  font-size: 15px;
+  line-height: 1.7;
+  animation: rise 0.28s ease-out;
+}
+.line.kanshan {
+  align-self: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-bottom-left-radius: 4px;
+  font-family: var(--serif);
+}
+.line.kanshan.asking {
+  font-weight: 700;
+}
+.line.user {
+  align-self: flex-end;
+  background: var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  border-bottom-right-radius: 4px;
+}
+.typing {
+  display: flex;
+  gap: 4px;
+  padding: 13px 16px;
+}
+.typing i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+  animation: dot 1s ease-in-out infinite;
+}
+.typing i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+.typing i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+.chat .row {
+  margin-top: 0;
+}
+.chat-past {
+  margin: 6px 0 0;
+}
+.chat-past .line {
+  animation: none;
+}
+
+/* ---------- home: the last letters ---------- */
+.recent {
+  margin-top: 12px;
+}
+.recent-flap {
+  display: block;
+  width: calc(100% + 32px);
+  height: 30px;
+  margin: 0 -16px;
+  color: var(--ink);
+}
+.recent-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 12px 0 10px;
+}
+.recent-head h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-family: var(--serif);
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 1px;
+}
+.recent-head h2 .icon {
+  width: 22px;
+  height: 22px;
+  color: var(--accent);
+}
+.link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 14px;
+  cursor: pointer;
+}
+.letter {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  margin: 0 0 12px;
+  padding: 10px 10px 10px 12px;
+  border: 4px solid transparent;
+  border-radius: 12px;
+  background:
+    var(--grain) padding-box,
+    linear-gradient(var(--paper), var(--paper)) padding-box,
+    repeating-linear-gradient(-45deg, var(--air-red) 0 6px, var(--paper) 6px 10px, var(--air-blue) 10px 16px, var(--paper) 16px 20px) border-box;
+  box-shadow: var(--shadow);
+  color: var(--card-ink);
+  text-align: left;
+  cursor: pointer;
+  transition: transform 0.12s ease-out;
+  animation: rise 0.3s ease-out both;
+}
+.letter:nth-of-type(2) {
+  animation-delay: 0.05s;
+}
+.letter:nth-of-type(3) {
+  animation-delay: 0.1s;
+}
+.letter:active {
+  transform: scale(0.985);
+}
+.letter img {
+  flex: none;
+  width: 88px;
+  height: 66px;
+  object-fit: cover;
+  border-radius: 3px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+}
+.letter-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-family: var(--num);
+  font-size: 12.5px;
+  color: var(--card-muted);
+}
+.letter-text b {
+  margin-bottom: 3px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--serif);
+  font-size: 17px;
+  color: var(--card-ink);
+}
+.letter-waves {
+  flex: none;
+  width: 34px;
+  margin-right: -22px;
+  color: var(--card-muted);
+  opacity: 0.45;
+}
+.letter-stamp {
+  position: relative;
+  flex: none;
+  transform: rotate(4deg);
+}
+
+/* ---------- 图鉴: a stamp album ---------- */
+.count {
+  margin: 8px 0 16px;
+  font-family: var(--serif);
+  font-size: 13.5px;
+  line-height: 1.8;
+  text-align: center;
+  color: var(--muted);
+}
+.count b {
+  margin: 0 2px;
+  font-family: var(--num);
+  font-size: 18px;
+  color: var(--ink);
+}
+.count b.gold {
+  color: var(--glow);
+}
+.grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr)); /* a long title is cut with …, never widens its column */
+  gap: 16px 10px;
+}
+.tile {
+  position: relative;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 8px 8px 10px;
+  border: 0;
+  color: var(--card-ink);
+  text-align: center;
+  cursor: pointer;
+  filter: drop-shadow(0 2px 3px rgba(40, 30, 15, 0.2));
+  transition: transform 0.12s ease-out;
+  animation: rise 0.3s ease-out both;
+}
+.tile:active {
+  transform: scale(0.97);
+}
+.tile-photo {
+  display: block;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border: 1px solid var(--card-line);
+}
+.tile-photo img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.tile-stamp {
+  position: absolute;
+  top: 0;
+  right: -2px;
+  transform: rotate(7deg);
+}
+.tile-label {
+  margin-top: 8px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--serif);
+  font-size: 14px;
+  font-weight: 700;
+}
+.tile-no {
+  margin-top: 1px;
+  font-family: var(--num);
+  font-size: 11.5px;
+  color: var(--card-muted);
+}
+.tile-gold {
+  --sp: #fbf0d0;
+  filter: drop-shadow(0 0 1px #c9963a) drop-shadow(0 3px 10px rgba(201, 150, 58, 0.5));
+}
+.tile-ghost {
+  aspect-ratio: 3 / 4;
+  background: none;
+  border: 1.5px dashed var(--line);
+  border-radius: 4px;
+  filter: none;
+  opacity: 0.7;
+  cursor: default;
+  animation: none;
+}
+.collection.empty .ghost-grid {
+  margin-top: 8px;
+}
+
+/* ---------- one card, full size ---------- */
+.sheet {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  background: var(--page);
+  animation: sheet-in 0.26s ease-out;
+}
+.sheet-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  max-width: 480px;
+  margin: 0 auto;
+  padding: calc(8px + env(safe-area-inset-top)) 10px 6px;
+}
+.bar-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 15px;
+  cursor: pointer;
+}
+.bar-btn .icon {
+  width: 20px;
+  height: 20px;
+}
+.bar-btn:disabled {
+  opacity: 0.25;
+  cursor: default;
+}
+.sheet-pos {
+  font-family: var(--num);
+  font-size: 14px;
+  color: var(--muted);
+}
+.sheet-nav {
+  display: flex;
+  gap: 2px;
+}
+.sheet-scroll {
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+.sheet-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 480px;
+  margin: 0 auto;
+  padding: 26px 16px calc(32px + env(safe-area-inset-bottom));
+}
+.backside {
+  padding: 4px 18px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+}
+.backside section {
+  padding: 12px 0;
+  border-bottom: 1px dashed var(--line);
+}
+.backside section:last-child {
+  border-bottom: 0;
+}
+.backside h3 {
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 2px;
+  color: var(--muted);
+}
+.backside p {
+  margin: 0;
+  font-family: var(--serif);
+  line-height: 1.75;
+}
+.mine {
+  font-family: var(--serif);
+}
+
+/* ---------- tabs ---------- */
+.tabs {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 5;
+  display: flex;
+  justify-content: center;
+  padding: 4px 16px calc(4px + env(safe-area-inset-bottom));
+  background: color-mix(in srgb, var(--page) 92%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border-top: 1px solid var(--line);
+}
+.tabs button {
+  position: relative;
+  flex: 1;
+  max-width: 200px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 12px 8px 14px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--serif);
+  font-size: 16px;
+  cursor: pointer;
+  transition: color 0.18s ease-out;
+}
+.tabs button .icon {
+  width: 22px;
+  height: 22px;
+}
+.tabs button.on {
+  color: var(--accent);
+  font-weight: 700;
+}
+.tabs button::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: 4px;
+  width: 28px;
+  height: 2.5px;
+  border-radius: 2px;
+  background: var(--accent);
+  transform: translateX(-50%) scaleX(0);
+  transition: transform 0.18s ease-out;
+}
+.tabs button.on::after {
+  transform: translateX(-50%) scaleX(1);
+}
+.tabs button + button::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 28%;
+  height: 44%;
+  width: 1px;
+  background: var(--line);
+}
+.tabs b {
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--num);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+/* ---------- motion (design spec: durations and curves) ---------- */
+@keyframes rise {
+  from {
+    transform: translateY(10px);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+@keyframes pop {
+  from {
+    transform: scale(0.88);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+@keyframes scan {
+  from {
+    background-position: 0 120%;
+  }
+  to {
+    background-position: 0 -120%;
+  }
+}
+@keyframes roll {
+  from {
+    transform: translateY(44px);
+    opacity: 0.3;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+@keyframes drop {
+  from {
+    transform: translateY(-48px) rotate(-2.5deg);
+    opacity: 0;
+  }
+  55% {
+    opacity: 1;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+@keyframes nudge {
+  0%,
+  82%,
+  100% {
+    transform: none;
+  }
+  88% {
+    transform: rotateY(-7deg);
+  }
+  94% {
+    transform: rotateY(4deg);
+  }
+}
+@keyframes glow-gold {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 1.5px var(--glow),
+      0 0 22px color-mix(in srgb, var(--glow) 45%, transparent);
+  }
+  50% {
+    box-shadow:
+      0 0 0 2px var(--glow),
+      0 0 46px color-mix(in srgb, var(--glow) 85%, transparent);
+  }
+}
+@keyframes breathe {
+  50% {
+    opacity: 0.45;
+  }
+}
+@keyframes foil {
+  from {
+    background-position: 0% 0%;
+  }
+  to {
+    background-position: 100% 100%;
+  }
+}
+@keyframes stamp-in {
+  from {
+    opacity: 0;
+    transform: translateY(-10px) rotate(16deg) scale(1.3);
+  }
+  to {
+    opacity: 1;
+    transform: rotate(5deg);
+  }
+}
+@keyframes seal-in {
+  from {
+    opacity: 0;
+    transform: scale(2.3) rotate(-30deg);
+  }
+  60% {
+    opacity: 0.9;
+  }
+  to {
+    opacity: 0.8;
+    transform: rotate(-16deg);
+  }
+}
+@keyframes sheet-in {
+  from {
+    transform: translateY(24px);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+@keyframes dot {
+  50% {
+    transform: translateY(-4px);
+    opacity: 0.5;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

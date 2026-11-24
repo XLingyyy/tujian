@@ -1,0 +1,78 @@
+// Types shared by server and web. Keep this file dependency-free.
+
+/** One Zhihu search result, normalized. */
+export interface Candidate {
+  id: string // canonical url
+  url: string // url with Zhihu's utm params (keep them)
+  title: string
+  text: string // ContentText with <em> stripped
+  author: string // '' when the API returned no name
+  avatar: string
+  votes: number
+  comments: number
+  contentType: string
+  editTime: number // unix seconds
+}
+
+export type IdentifyKind = 'object' | 'person' | 'sensitive' | 'unclear'
+
+/** A screenshot (or photo of a screen) of a game / song / film: the subject is the work, not what is drawn in it. */
+export type Media = 'game' | 'song' | 'video' | ''
+
+export interface IdentifyResult {
+  kind: IdentifyKind
+  media: Media
+  label: string // display name, e.g. 保温杯 (for a recognized work: its title, e.g. 我的世界)
+  queryNames: string[] // mid-level first, then broader / alternative (a recognized landmark goes first)
+  remark: string // 刘看山's first line about the photo
+  scene: string // objective one-liner of what the photo shows; sent back to /api/pick to reject same-name-different-thing stories. Not displayed.
+  memo: string // what the user's own line at upload says about their thing, third person ("缝纫机是外婆留下的"); '' if none
+}
+
+/** What the user has told 刘看山 before; sent with requests (server is stateless). */
+export interface MemoryItem {
+  label: string
+  note: string // e.g. 保温杯是妈妈在火车站超市买的
+}
+
+export interface Story {
+  url: string
+  title: string
+  author: string
+  avatar: string
+  votes: number
+  comments: number
+  contentType: string
+  editTime: number
+  excerpt: string // verbatim continuous substring of the original text
+  excerptSource: 'model' | 'fallback'
+}
+
+export interface PickResult {
+  story: Story | null
+  note: string // 刘看山's short reflection
+  question: string // one optional question about the user's own object
+  checked: number // how many candidates were judged
+}
+
+/** One line of the after-card chat. The first one is 刘看山's question from /api/pick. */
+export interface ChatTurn {
+  by: 'kanshan' | 'user'
+  text: string
+  ask?: boolean // 刘看山 asked something (the chat is open while the last turn is an ask)
+}
+
+export interface ReplyResult {
+  reply: string
+  ask: string // follow-up question; '' = 刘看山 wraps the chat up
+  memoryNote: string // everything the user has said about this thing so far, third person
+}
+
+export interface Health {
+  zhihu: 'live' | 'mock'
+  llm: 'live' | 'mock'
+  mockObjects: string[] // available fixture objects in mock mode
+  models: { vision: string; text: string } // model ids in use (not secret; lets us check the console settings)
+}
+
+export type ApiResponse<T> = ({ ok: true } & T) | { ok: false; error: string; code?: string }

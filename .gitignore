@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.env
+# 由研究样本生成，含知乎原文，只供本地开发
+data/
+*.log
+pic_example/
+deploy/
