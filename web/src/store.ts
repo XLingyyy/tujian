@@ -23,6 +23,7 @@ export interface SavedCard {
   memoryNote?: string
   match?: StoryMatch // the layer the story was found in; category / prototype = one step back from the photo (2026-11-24)
   mood?: Mood // the story's mood as 刘看山 read it; picks his pose
+  take?: string // a song nobody wrote about: 刘看山's own line on it (the card holds a similar song's story)
 }
 
 const KEY = 'cards.v1'

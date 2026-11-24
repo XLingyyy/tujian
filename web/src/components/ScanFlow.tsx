@@ -173,6 +173,8 @@ export function ScanFlow({ cards, health, ready, unsaved, onFlush, onSave, onUpd
   /** Show the chosen title for a beat, then lay the new card face down. */
   async function presentCard(result: PickResult, c: ScanCtx, label: string) {
     const story = result.story!
+    // a similar song's story: before asking, 看山 says what he makes of the user's own song
+    const take = result.match?.kind === 'similar' ? `还没人讲过《${label}》。${c.ident.take ?? ''}`.trim() : ''
     c.used.add(idOf(story))
     if (story.author) c.authors.add(story.author)
     setChosenTitle(story.title)
@@ -190,10 +192,11 @@ export function ScanFlow({ cards, health, ready, unsaved, onFlush, onSave, onUpd
       question: result.question,
       remark: c.ident.remark || undefined,
       userNote: c.note || undefined,
-      talk: [{ by: 'kanshan', text: result.question, ask: true }],
+      talk: [...(take ? [{ by: 'kanshan' as const, text: take }] : []), { by: 'kanshan', text: result.question, ask: true }],
       memoryNote: c.ident.memo || undefined,
       match: result.match,
       mood: result.mood,
+      take: take || undefined,
     }
     const saved = await onSave(draft)
     setPick(result)
@@ -269,7 +272,8 @@ export function ScanFlow({ cards, health, ready, unsaved, onFlush, onSave, onUpd
             result = await judge(more.candidates, exact)
           }
         }
-        if (!result?.story && !incomplete && plan.expansion && !id.media) {
+        // works never widen, except a song: nobody wrote about it → a similar, better-known song (2026-11-24)
+        if (!result?.story && !incomplete && plan.expansion && (!id.media || plan.expansion.kind === 'similar')) {
           // one step back, said out loud: nobody wrote about 生椰拿铁 → stories about 咖啡; a replica → its prototype
           const wider: StoryMatch = { kind: plan.expansion.kind, topic: plan.expansion.name }
           setRetrying(false)
@@ -304,7 +308,15 @@ export function ScanFlow({ cards, health, ready, unsaved, onFlush, onSave, onUpd
       if (result?.story) return await presentCard(result, c, id.label)
       if (incomplete) throw new ApiError('知乎那边有一部分没搜完，照片还在，再试一次也许就有了', 'partial')
       const fallbackQuestion = id.media ? `你和${id.label}有什么故事吗？` : `你的${id.label}有什么故事吗？`
-      const nobody = plan?.expansion && !id.media ? `还没人讲过${id.label}，退一步找${plan.expansion.name}也没挑到合适的。` : `这次没找到有人讲过${id.label}的亲身经历。`
+      const take = id.take ? ` ${id.take}` : ''
+      const nobody =
+        id.media === 'song'
+          ? plan?.expansion?.kind === 'similar'
+            ? `还没人讲过《${id.label}》，相似的${plan.expansion.name}也没挑到合适的。${take}`
+            : `还没人讲过《${id.label}》。${take}`
+          : plan?.expansion && !id.media
+            ? `还没人讲过${id.label}，退一步找${plan.expansion.name}也没挑到合适的。`
+            : `这次没找到有人讲过${id.label}的亲身经历。`
       setPick({ story: null, note: nobody, question: result?.question || fallbackQuestion, checked: result?.checked ?? 0 })
       setPhase('done')
     } catch (e) {
@@ -408,7 +420,9 @@ export function ScanFlow({ cards, health, ready, unsaved, onFlush, onSave, onUpd
         : stepBack
           ? stepBack.kind === 'prototype'
             ? `${label}没人讲过。它是照着${stepBack.topic}建的，我去找找讲${stepBack.topic}的……`
-            : `还没人讲过${label}。我退一步，找找讲${stepBack.topic}的……`
+            : stepBack.kind === 'similar'
+              ? `还没人讲过《${label}》。我知道一首相似的：${stepBack.topic}，去找找讲它的……`
+              : `还没人讲过${label}。我退一步，找找讲${stepBack.topic}的……`
           : retrying
             ? '这些都不太合适，换个说法再找找……'
             : slow

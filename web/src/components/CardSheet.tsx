@@ -112,6 +112,12 @@ export function CardSheet({ cards, id, unsaved, onFlush, onNav, onClose }: Props
                 <p>{card.remark}</p>
               </section>
             ) : null}
+            {card.take ? (
+              <section>
+                <h3>看山说这首歌</h3>
+                <p>{card.take}</p>
+              </section>
+            ) : null}
             {card.userNote ? (
               <section>
                 <h3>你当时说</h3>
