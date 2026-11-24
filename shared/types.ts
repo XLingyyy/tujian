@@ -45,6 +45,7 @@ export interface Story {
   contentType: string
   editTime: number
   excerpt: string // verbatim continuous substring of the original text
+  excerptTruncated?: boolean // 引文停在半句，提示放在引文外
   excerptSource: 'model' | 'fallback'
 }
 
@@ -75,4 +76,7 @@ export interface Health {
   models: { vision: string; text: string } // model ids in use (not secret; lets us check the console settings)
 }
 
-export type ApiResponse<T> = ({ ok: true } & T) | { ok: false; error: string; code?: string }
+export type ApiErrorCode = 'server_busy' | 'budget_exhausted' | 'service_unavailable' | 'upstream_timeout'
+  | 'upstream_invalid' | 'invalid_request' | 'rate_limited' | 'zhihu_busy' | 'internal'
+
+export type ApiResponse<T> = ({ ok: true } & T) | { ok: false; error: string; code?: string; retryAfterSeconds?: number }

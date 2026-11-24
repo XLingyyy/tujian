@@ -6,7 +6,33 @@ try {
 
 const env = (k: string, d = '') => (process.env[k] ?? d).trim()
 
+const integer = (key: string, fallback: number, min = 1) => {
+  const raw = env(key)
+  if (!raw) return fallback
+  const value = Number(raw)
+  if (!Number.isSafeInteger(value) || value < min || value > 2_147_483_647) throw new Error('Invalid setting: ' + key)
+  return value
+}
+
 export const config = {
+  requireLive: env('REQUIRE_LIVE', process.env.NODE_ENV === 'production' ? '1' : '0') === '1',
+  paused: env('LOOKUP_PAUSED') === '1',
+  modelConcurrency: integer('MODEL_CONCURRENCY', 4),
+  modelQueue: integer('MODEL_QUEUE_LIMIT', 2, 0),
+  identifyAdmission: integer('IDENTIFY_ADMISSION_LIMIT', 6),
+  searchQueue: integer('SEARCH_QUEUE_LIMIT', 12, 0),
+  queueWaitMs: integer('QUEUE_WAIT_MS', 3000),
+  modelDeadlineMs: integer('MODEL_DEADLINE_MS', 40000),
+  modelAttemptMs: integer('MODEL_ATTEMPT_MS', 20000),
+  searchDeadlineMs: integer('SEARCH_DEADLINE_MS', 25000),
+  searchAttemptMs: integer('SEARCH_ATTEMPT_MS', 10000),
+  windowMs: integer('ATTEMPT_WINDOW_MS', 60000),
+  modelBurst: integer('MODEL_ATTEMPTS_PER_WINDOW', 120),
+  searchBurst: integer('SEARCH_ATTEMPTS_PER_WINDOW', 120),
+  modelDaily: integer('MODEL_ATTEMPTS_PER_DAY', 10000, 0),
+  searchDaily: integer('SEARCH_ATTEMPTS_PER_DAY', 4800, 0),
+  ipWindowMs: integer('IP_WINDOW_MS', 600000),
+  ipLimit: integer('IP_REQUEST_LIMIT', 150),
   port: Number(env('PORT', '8787')),
   zhihuSecret: env('ZHIHU_ACCESS_SECRET'),
   llmBaseUrl: env('LLM_BASE_URL', 'https://openrouter.ai/api/v1').replace(/\/$/, ''),

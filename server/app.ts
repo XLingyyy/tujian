@@ -1,0 +1,127 @@
+import { serveStatic } from '@hono/node-server/serve-static'
+import { Hono, type Context } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
+import { cors } from 'hono/cors'
+import type { ChatTurn, Health, Media, MemoryItem } from '../shared/types.ts'
+import { config, llmLive, zhihuLive } from './config.ts'
+import { fixtureObjects } from './fixtures.ts'
+import { MEDIA, TITLE_MAX, findCandidates, identify, pick, reply } from './pipeline.ts'
+import { ApiError } from './errors.ts'
+import { IpLimiter } from './limits.ts'
+import { readCandidates } from './candidate.ts'
+import { originMatcher, Semaphore, type RequestTime } from './util.ts'
+
+const NAME_MAX = TITLE_MAX + 20 // a song searches as 歌手的《歌名》
+export const app = new Hono<{ Variables: { time: RequestTime } }>()
+
+// --- CORS: the public page is hosted on AiWorks (static), the API here on CloudBase. ---
+const allowOrigin = originMatcher(process.env.CORS_ORIGINS || 'https://*.aiworks.site,http://localhost:*,http://127.0.0.1:*')
+app.use('/api/*', cors({ origin: (o) => (allowOrigin(o) ? o : null), allowMethods: ['GET', 'POST'], allowHeaders: ['Content-Type'], exposeHeaders: ['Retry-After', 'X-Search-Partial'], maxAge: 600 }))
+
+// --- tiny per-IP limiter so a public demo can't burn the LLM / Zhihu quota ---
+const limiter = new IpLimiter(config.ipWindowMs, config.ipLimit)
+const uploads = new Semaphore(config.identifyAdmission, 0, 0)
+app.use('/api/*', async (c, next) => {
+  if (c.req.method === 'GET' && c.req.path === '/api/health') return next()
+  const ip = c.req.header('x-forwarded-for')?.split(',')[0].trim() || c.req.header('x-real-ip') || 'local'
+  limiter.take(ip)
+  if (config.paused || (config.requireLive && (!zhihuLive() || !llmLive()))) throw new ApiError('service_unavailable')
+  const deadlineMs = c.req.path === '/api/candidates' ? config.searchDeadlineMs : config.modelDeadlineMs
+  const time = { deadline: Date.now() + deadlineMs, signal: c.req.raw.signal }
+  c.set('time', time)
+  if (c.req.method === 'POST' && c.req.path === '/api/identify') return uploads.run(time, next)
+  return next()
+})
+app.use('/api/*', bodyLimit({ maxSize: 3 * 1024 * 1024, onError: (c) => c.json({ ok: false, error: '图片太大了' }, 413) }))
+
+function fail(c: Context, e: unknown) {
+  const error = e instanceof ApiError ? e : new ApiError('internal')
+  console.warn('[api]', c.req.path, error.code)
+  if (error.retryAfterSeconds) c.header('Retry-After', String(error.retryAfterSeconds))
+  return c.json({ ok: false, error: error.message, code: error.code,
+    ...(error.retryAfterSeconds && { retryAfterSeconds: error.retryAfterSeconds }) }, error.status)
+}
+app.onError((e, c) => fail(c, e))
+
+async function readBody<T>(c: Context): Promise<T> {
+  const body = await c.req.json().catch(() => { throw new ApiError('invalid_request') })
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new ApiError('invalid_request')
+  return body
+}
+
+const strings = (x: unknown, max: number, len: number) =>
+  Array.isArray(x) ? x.filter((s): s is string => typeof s === 'string').slice(0, max).map((s) => s.slice(0, len)) : []
+
+const memoryOf = (x: unknown): MemoryItem[] =>
+  Array.isArray(x)
+    ? x
+        .filter((m) => m && typeof m.label === 'string' && typeof m.note === 'string')
+        .slice(-12)
+        .map((m) => ({ label: m.label.slice(0, TITLE_MAX), note: m.note.slice(0, 60) }))
+    : []
+
+app.get('/api/health', (c) =>
+  c.json<Health>({ zhihu: zhihuLive() ? 'live' : 'mock', llm: llmLive() ? 'live' : 'mock', mockObjects: llmLive() && zhihuLive() ? [] : fixtureObjects(), models: { vision: config.visionModel, text: config.textModel } }),
+)
+
+app.post('/api/identify', async (c) => {
+  const t = Date.now()
+  const { image, images, hint, note } = await readBody<{ image?: string; images?: unknown; hint?: string; note?: unknown }>(c)
+  const isImage = (x: unknown): x is string => typeof x === 'string' && /^data:image\/(jpeg|png|webp);base64,/.test(x)
+  if (!isImage(image)) throw new ApiError('invalid_request', undefined, '没收到图片')
+  const extra = Array.isArray(images) ? images.filter(isImage).slice(0, 2) : [] // more shots of the same scene
+  const line = typeof note === 'string' ? note.trim().slice(0, 100) : ''
+  const result = await identify([image, ...extra], typeof hint === 'string' ? hint : undefined, undefined, line, c.get('time'))
+  console.log(`[identify] ${Date.now() - t}ms imgs=${1 + extra.length}${line ? ' +note' : ''} kind=${result.kind}${result.media ? `/${result.media}` : ''} label=${result.label} names=${result.queryNames.join('/')}`)
+  return c.json({ ok: true, ...result })
+})
+
+app.post('/api/candidates', async (c) => {
+  const t = Date.now()
+  const body = await readBody<{ names?: unknown; exclude?: unknown }>(c)
+  const names = strings(body.names, 3, NAME_MAX).map(n => n.trim()).filter(Boolean) // a song searches as "歌名 歌手"
+  if (!names.length) throw new ApiError('invalid_request', undefined, '缺少物品名')
+  const exclude = Array.isArray(body.exclude)
+    ? [...new Set(body.exclude.filter((id): id is string => typeof id === 'string').map((id) => id.slice(0, 300)).reverse())].slice(0, 500)
+    : []
+  const { candidates, usedName, queries, partial } = await findCandidates(names, exclude, c.get('time'))
+  if (partial) c.header('X-Search-Partial', '1')
+  console.log(`[candidates] ${Date.now() - t}ms name=${usedName} n=${candidates.length} partial=${partial}`)
+  return c.json({ ok: true, candidates, usedName, queries })
+})
+
+app.post('/api/pick', async (c) => {
+  const t = Date.now()
+  const body = await readBody<{ label?: string; names?: unknown; candidates?: unknown; memory?: unknown; scene?: unknown; media?: unknown; note?: unknown }>(c)
+  const label = typeof body.label === 'string' ? body.label.trim().slice(0, TITLE_MAX) : ''
+  const candidates = readCandidates(body.candidates)
+  if (!label) throw new ApiError('invalid_request', undefined, '缺少物品名')
+  const scene = typeof body.scene === 'string' ? body.scene.slice(0, 60) : ''
+  const media = MEDIA.includes(body.media as never) ? (body.media as Media) : ''
+  const note = typeof body.note === 'string' ? body.note.trim().slice(0, 100) : ''
+  const result = await pick(label, strings(body.names, 3, NAME_MAX), candidates, scene, media, note, c.get('time')) // body.memory ignored on purpose (see pickMessages)
+  console.log(`[pick] ${Date.now() - t}ms label=${label} chosen=${result.story ? result.story.url.split('?')[0] : 'none'} src=${result.story?.excerptSource ?? '-'}`)
+  return c.json({ ok: true, ...result })
+})
+
+app.post('/api/reply', async (c) => {
+  const b = await readBody<{ label?: string; excerpt?: string; turns?: unknown; question?: string; answer?: string; memory?: unknown; note?: unknown }>(c)
+  const s = (x: unknown, n: number) => (typeof x === 'string' ? x.slice(0, n) : '')
+  // new clients send the whole chat; pages built before 2026-11-18 send one question + one answer
+  const turns: ChatTurn[] = Array.isArray(b.turns)
+    ? b.turns
+        .filter((t) => t && (t.by === 'kanshan' || t.by === 'user') && typeof t.text === 'string' && t.text.trim())
+        .slice(-10)
+        .map((t) => ({ by: t.by, text: t.text.trim().slice(0, t.by === 'user' ? 300 : 120) }))
+    : [
+        { by: 'kanshan', text: s(b.question, 60) },
+        { by: 'user', text: s(b.answer, 300).trim() },
+      ]
+  if (turns.at(-1)?.by !== 'user' || !turns.at(-1)?.text) throw new ApiError('invalid_request', undefined, '没收到回答')
+  const result = await reply(s(b.label, TITLE_MAX), s(b.excerpt, 300), turns, memoryOf(b.memory), s(b.note, 100).trim(), c.get('time'))
+  return c.json({ ok: true, ...result })
+})
+
+// --- production: serve the built web app (dist/web) from the same process ---
+app.use('/*', serveStatic({ root: './dist/web' }))
+app.get('*', serveStatic({ path: './dist/web/index.html' }))

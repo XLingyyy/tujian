@@ -2,6 +2,8 @@
 // Flags .env / data / photos / node_modules paths, any secret value from .env, and Zhihu text
 // sampled from data/fixtures.json. Secret values are never printed, only their names.
 import { existsSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
+// Local packing requires Node >=20.12 (Node 21 >=21.7) for the runtime's .env grammar.
+import { parseEnv } from 'node:util'
 import { join, relative } from 'node:path'
 
 function listFiles(dir) {
@@ -18,13 +20,19 @@ function listFiles(dir) {
 
 function secretValues(root) {
   const envPath = join(root, '.env')
-  if (!existsSync(envPath)) return []
+  const fileEnv = existsSync(envPath) ? parseEnv(readFileSync(envPath, 'utf-8')) : {}
   const out = []
-  for (const line of readFileSync(envPath, 'utf-8').split(/\r?\n/)) {
-    const m = line.match(/^\s*([A-Z0-9_]*(SECRET|KEY|TOKEN|PASSWORD)[A-Z0-9_]*)\s*=\s*(.*)$/)
-    const value = m?.[3].trim().replace(/^["']|["']$/g, '')
-    if (m && value && value.length >= 8) out.push({ name: m[1], value: Buffer.from(value) })
+  const seen = new Set()
+  function add(name, raw) {
+    const value = raw?.trim()
+    if (!value || seen.has(name + '\0' + value)) return
+    seen.add(name + '\0' + value)
+    out.push({ name, value: Buffer.from(value) })
   }
+  for (const [name, value] of Object.entries(fileEnv)) {
+    if (/SECRET|KEY|TOKEN|PASSWORD/i.test(name)) add(name, value)
+  }
+  for (const name of ['LLM_API_KEY', 'ZHIHU_ACCESS_SECRET']) add(name, process.env[name])
   return out
 }
 

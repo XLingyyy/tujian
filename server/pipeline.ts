@@ -1,9 +1,12 @@
 import type { Candidate, ChatTurn, IdentifyResult, Media, MemoryItem, PickResult, ReplyResult } from '../shared/types.ts'
+import { keepCandidate } from './candidate.ts'
+export { keepCandidate } from './candidate.ts'
 import { config, llmLive, zhihuLive } from './config.ts'
 import { fallbackExcerpt, trimExcerpt, verifyExcerpt } from './excerpt.ts'
 import { findFixture, fixtureCandidates, fixtureObjects } from './fixtures.ts'
 import { chatJson } from './llm.ts'
 import { MAX_USER_TURNS, NOTE_EXAMPLES, identifyMessages, pickMessages, replyMessages } from './prompts.ts'
+import { remaining, type RequestTime } from './util.ts'
 import { searchZhihu } from './zhihu.ts'
 
 const clip = (s: unknown, n: number) => (typeof s === 'string' ? s.trim().slice(0, n) : '')
@@ -15,12 +18,13 @@ const pickRandom = <T,>(xs: T[]) => xs[Math.floor(Math.random() * xs.length)]
 // ---------- 1. identify ----------
 
 /** `image`: one photo, or the main photo first and up to two more of the same scene. `note`: the user's optional line. */
-export async function identify(image: string | string[], mockHint?: string, model = config.visionModel, note = ''): Promise<IdentifyResult> {
+export async function identify(image: string | string[], mockHint?: string, model = config.visionModel, note = '', time?: RequestTime): Promise<IdentifyResult> {
   if (!llmLive()) {
     const label = mockHint && fixtureObjects().includes(mockHint) ? mockHint : pickRandom(fixtureObjects()) ?? '保温杯'
     return { kind: 'object', media: '', label, queryNames: [label], remark: `（模拟识别）这看起来是${label}。`, scene: '', memo: note ? `（模拟）${clip(note, 30)}` : '' }
   }
   const r = await chatJson<Partial<IdentifyResult> & { landmark?: string; title?: string; artist?: string }>(model, identifyMessages(image, note), {
+    time,
     maxTokens: 300,
     temperature: 0.2,
   })
@@ -53,38 +57,35 @@ export async function identify(image: string | string[], mockHint?: string, mode
 // Round-5 hit rates: "关于X 你有什么难忘的事" 68% first-person, "X 经历 记忆" 54%, "X 故事" 26% (fiction-heavy).
 export const queriesFor = (name: string) => [`关于${name} 你有什么难忘的事`, `${name} 经历 记忆`]
 
-const MIN_TEXT = 60
-// A card links back to the source thread, so never surface self-harm threads, however warm the excerpt.
-const UNSAFE = /自杀|轻生|想死|不想活|活着的理由|活下去的理由|结束生命|结束自己|寻死|割腕|跳楼|安眠药/
-// Questions that solicit invented stories. On the 470 labelled research candidates this title filter
-// removed 3 (all fiction) and 0 usable stories; the model alone kept picking the 拖鞋 horror one.
-const FICTION_TITLE = /寒意|细思极恐|恐怖|灵异|诡异|毛骨悚然|鬼故事|闹鬼|撞鬼|脑洞|短篇|小说|悬疑|惊悚|瘆人|吓人/
-
-/** Deterministic pre-filter applied before the model sees anything (also used by scripts/eval-pick.ts). */
-export const keepCandidate = (c: Candidate) =>
-  c.text.length >= MIN_TEXT && !UNSAFE.test(c.title) && !UNSAFE.test(c.text) && !FICTION_TITLE.test(c.title)
 const ENOUGH = 8
 const MAX_TO_JUDGE = 16
 
-export async function findCandidates(names: string[], exclude: string[]) {
+export async function findCandidates(names: string[], exclude: string[], time: RequestTime = { deadline: Date.now() + config.searchDeadlineMs }) {
   const seen = new Set(exclude)
   const out: Candidate[] = []
   const queries: string[] = []
   const failures: unknown[] = []
   let usedName = names[0] ?? ''
-  for (const name of names.slice(0, 2)) {
+  const attemptedNames: string[] = []
+  for (const name of [...new Set(names)].slice(0, 2)) {
+    try {
+      remaining(time)
+    } catch (e) {
+      failures.push(e)
+      break
+    }
+    attemptedNames.push(name)
     usedName = name
     let batch: Candidate[]
     if (zhihuLive()) {
       const qs = queriesFor(name)
       queries.push(...qs)
-      const results = await Promise.allSettled(qs.map(searchZhihu))
+      const results = await Promise.allSettled(qs.map(q => searchZhihu(q, time)))
       batch = []
-      for (const [i, result] of results.entries()) {
+      for (const result of results) {
         if (result.status === 'fulfilled') batch.push(...result.value)
         else {
           failures.push(result.reason)
-          console.warn(`[search] ${qs[i]}: ${result.reason instanceof Error ? result.reason.message : String(result.reason)}`)
         }
       }
     } else {
@@ -98,10 +99,11 @@ export async function findCandidates(names: string[], exclude: string[]) {
     }
     if (out.length >= ENOUGH) break
   }
+  time.signal?.throwIfAborted()
   if (!out.length && failures.length) throw failures[0]
   // Round-5 labels: answers 72% usable / 3% fiction; articles 40% usable / 19% fiction. Answers first.
   const ordered = [...out.filter((c) => c.contentType === 'Answer'), ...out.filter((c) => c.contentType !== 'Answer')]
-  return { candidates: ordered.slice(0, MAX_TO_JUDGE), usedName, queries }
+  return { candidates: ordered.slice(0, MAX_TO_JUDGE), usedName, queries, attemptedNames, partial: failures.length > 0, hasUndelivered: ordered.length > MAX_TO_JUDGE }
 }
 
 // ---------- 3. pick ----------
@@ -130,9 +132,9 @@ export function cleanNote(note: string, label: string): string {
   return head.length >= 8 && !NOTE_BANNED.test(head) && NOTE_BANNED.test(n.slice(cut)) ? `${head}。` : fallback
 }
 
-function toStory(c: Candidate, excerpt: string, source: 'model' | 'fallback') {
+function toStory(c: Candidate, excerpt: ReturnType<typeof trimExcerpt>, source: 'model' | 'fallback') {
   const { url, title, author, avatar, votes, comments, contentType, editTime } = c
-  return { url, title, author, avatar, votes, comments, contentType, editTime, excerpt, excerptSource: source }
+  return { url, title, author, avatar, votes, comments, contentType, editTime, excerpt: excerpt.text, excerptSource: source, ...(excerpt.truncated && { excerptTruncated: true }) }
 }
 
 /** Does this candidate talk about the song (not just use the words of its title)? */
@@ -145,7 +147,7 @@ export function mentionsSong(c: Candidate, title: string) {
   return false
 }
 
-export async function pick(label: string, names: string[], candidates: Candidate[], scene = '', media: Media = '', userNote = ''): Promise<PickResult> {
+export async function pick(label: string, names: string[], candidates: Candidate[], scene = '', media: Media = '', userNote = '', time?: RequestTime): Promise<PickResult> {
   const fallbackQuestion = media ? `你和${label}有什么故事吗？` : `你的${label}有什么故事吗？`
   // The model alone matched "没有人心疼我" to a story about someone saying "你好让人心疼".
   if (media === 'song' && names.some((n) => n.includes(`《${label}》`))) candidates = candidates.filter((c) => mentionsSong(c, label))
@@ -155,15 +157,25 @@ export async function pick(label: string, names: string[], candidates: Candidate
   if (!llmLive()) return mockPick(label, names, candidates)
 
   const artist = media === 'song' ? names[0]?.match(/^(.+)的《(.+)》$/)?.[1] : undefined
+  const ids = new Set(candidates.map((_, i) => 'c' + (i + 1)))
   const r = await chatJson<PickRaw>(config.textModel, pickMessages(label, candidates, scene, media, artist, userNote), {
     maxTokens: 1200,
     temperature: 0.3,
-    validate: (x) => Array.isArray(x.verdicts)
-      && x.verdicts.every((v) => v !== null && typeof v === 'object' && typeof v.id === 'string')
-      && (x.chosen == null || typeof x.chosen === 'string'),
+    time,
+    validate: (x) => {
+      if (!Array.isArray(x.verdicts) || x.verdicts.length !== ids.size) return false
+      const seen = new Set<string>()
+      for (const v of x.verdicts) {
+        if (!v || !ids.has(v.id) || seen.has(v.id) || !['E', 'P', 'K', 'F', 'O'].includes(v.type) || typeof v.usable !== 'boolean') return false
+        seen.add(v.id)
+      }
+      if (x.chosen === null) return [x.excerpt, x.note, x.question].every(v => v === undefined || typeof v === 'string')
+      return typeof x.chosen === 'string' && ids.has(x.chosen)
+        && typeof x.excerpt === 'string' && typeof x.note === 'string' && typeof x.question === 'string'
+    },
   })
-  const chosenId = typeof r.chosen === 'string' ? r.chosen.trim() : ''
-  const chosen = chosenId ? candidates[Number(chosenId.replace(/\D/g, '')) - 1] : undefined
+  const chosenId = typeof r.chosen === 'string' ? r.chosen : ''
+  const chosen = chosenId ? candidates[Number(chosenId.slice(1)) - 1] : undefined
   // hold the model to its own verdict: only a first-person, object-central story may be chosen
   const verdict = Array.isArray(r.verdicts) ? r.verdicts.find((v) => v.id === chosenId) : undefined
   const consistent = !!verdict && verdict.usable === true && verdict.type === 'E'
@@ -180,9 +192,7 @@ export async function pick(label: string, names: string[], candidates: Candidate
   const verified = verifyExcerpt(r.excerpt ?? '', chosen.text)
   const rawExcerpt = verified ?? fallbackExcerpt(chosen.text, [label, ...names])
   const excerpt = trimExcerpt(rawExcerpt)
-  if (excerpt !== rawExcerpt) console.log(`[pick] excerpt trimmed ${rawExcerpt.length}→${excerpt.length}`)
-  if (!verified) console.warn(`[pick] excerpt not verbatim, fell back. model said: ${clip(r.excerpt, 60)}`)
-  return { story: toStory(chosen, excerpt, verified ? 'model' : 'fallback'), note: cleanNote(verified ? note : '', label), question, checked: candidates.length }
+  return { story: toStory(chosen, excerpt, verified ? 'model' : 'fallback'), note: cleanNote(verified && !excerpt.shortened ? note : '', label), question, checked: candidates.length }
 }
 
 function mockPick(label: string, names: string[], candidates: Candidate[]): PickResult {
@@ -195,7 +205,7 @@ function mockPick(label: string, names: string[], candidates: Candidate[]): Pick
   const excerpt = trimExcerpt(quote ?? fallbackExcerpt(hit.c.text, [label, ...names]))
   return {
     story: toStory(hit.c, excerpt, quote ? 'model' : 'fallback'),
-    note: '（模拟）有人把它记了很多年。',
+    note: quote && !excerpt.shortened ? '（模拟）有人把它记了很多年。' : cleanNote('', label),
     question: `你身边这件${label}，是怎么来的？`,
     checked: candidates.length,
   }
@@ -204,13 +214,13 @@ function mockPick(label: string, names: string[], candidates: Candidate[]): Pick
 // ---------- 4. reply ----------
 
 /** `turns` starts with 刘看山's question and ends with the user's latest line (validated by the route). */
-export async function reply(label: string, excerpt: string, turns: ChatTurn[], memory: MemoryItem[], userNote = ''): Promise<ReplyResult> {
+export async function reply(label: string, excerpt: string, turns: ChatTurn[], memory: MemoryItem[], userNote = '', time?: RequestTime): Promise<ReplyResult> {
   const userTurns = turns.filter((t) => t.by === 'user').length
   if (!llmLive()) {
     const said = turns.filter((t) => t.by === 'user').map((t) => t.text).join('，')
     return { reply: '（模拟）记下了。', ask: userTurns < MAX_USER_TURNS ? `（模拟）后来呢？` : '', memoryNote: clip(said, 40) }
   }
-  const r = await chatJson<Partial<ReplyResult>>(config.textModel, replyMessages(label, excerpt, turns, memory, userNote), { maxTokens: 300 })
+  const r = await chatJson<Partial<ReplyResult>>(config.textModel, replyMessages(label, excerpt, turns, memory, userNote), { maxTokens: 300, time })
   let ask = userTurns < MAX_USER_TURNS ? clip(r.ask, 40) : ''
   if (ask && !/[？?]$/.test(ask)) ask = '' // a follow-up must be a question; anything else would read as a second reply
   return { reply: clip(r.reply, 100) || '记下了。', ask, memoryNote: clip(r.memoryNote, 40) }

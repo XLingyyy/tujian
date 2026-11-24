@@ -1,3 +1,5 @@
+import { ApiError } from './errors.ts'
+
 /** Small TTL + size-bounded cache (in-memory; lost on restart, which is fine). */
 export class TtlCache<V> {
   private map = new Map<string, { v: V; exp: number }>()
@@ -8,7 +10,7 @@ export class TtlCache<V> {
   get(k: string): V | undefined {
     const e = this.map.get(k)
     if (!e) return undefined
-    if (Date.now() > e.exp) {
+    if (Date.now() >= e.exp) {
       this.map.delete(k)
       return undefined
     }
@@ -22,41 +24,108 @@ export class TtlCache<V> {
   }
 }
 
-/** Limits how many async jobs run at once (Zhihu rate-limits at 3 concurrent). */
+export interface RequestTime {
+  deadline: number
+  signal?: AbortSignal
+}
+
+export function remaining(time: RequestTime) {
+  time.signal?.throwIfAborted()
+  const ms = time.deadline - Date.now()
+  if (ms <= 0) throw new ApiError('upstream_timeout')
+  return ms
+}
+
+/** Use an ordinary timer so disposal and the fake-clock tests cover body reads as well as fetch. */
+export function timedSignal(time: RequestTime, maxMs = Infinity) {
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(new ApiError('upstream_timeout')), Math.min(remaining(time), maxMs))
+  const signal = time.signal ? AbortSignal.any([time.signal, ctrl.signal]) : ctrl.signal
+  return { signal, dispose: () => clearTimeout(timer) }
+}
+
+export function untilAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  signal.throwIfAborted()
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason)
+    signal.addEventListener('abort', abort, { once: true })
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))
+  })
+}
+
+/** The departing job transfers its occupied slot directly to the oldest live waiter. */
 export class Semaphore {
-  private queue: (() => void)[] = []
+  private readonly queue = new Set<() => boolean>()
   private active = 0
-  constructor(private limit: number) {}
-  async run<T>(fn: () => Promise<T>): Promise<T> {
-    if (this.active >= this.limit) await new Promise<void>((r) => this.queue.push(r))
-    this.active++
+  constructor(private limit: number, private maxQueue: number, private waitMs: number) {}
+
+  private release() {
+    for (const take of this.queue) if (take()) return
+    this.active--
+  }
+
+  private acquire(time: RequestTime) {
+    const left = remaining(time)
+    if (this.active < this.limit) {
+      this.active++
+      return
+    }
+    if (this.queue.size >= this.maxQueue) throw new ApiError('server_busy')
+    const expires = Date.now() + Math.min(left, this.waitMs)
+    return new Promise<void>((resolve, reject) => {
+      const expired = () => Date.now() >= time.deadline ? new ApiError('upstream_timeout') : new ApiError('server_busy')
+      const take = () => {
+        cleanup()
+        if (time.signal?.aborted || Date.now() >= expires) {
+          reject(time.signal?.reason ?? expired())
+          return false
+        }
+        resolve()
+        return true
+      }
+      const cleanup = () => {
+        this.queue.delete(take)
+        clearTimeout(timer)
+        time.signal?.removeEventListener('abort', abort)
+      }
+      const abort = () => { cleanup(); reject(time.signal?.reason ?? expired()) }
+      const timer = setTimeout(abort, Math.min(left, this.waitMs))
+      this.queue.add(take)
+      time.signal?.addEventListener('abort', abort, { once: true })
+    })
+  }
+
+  async run<T>(time: RequestTime, fn: () => Promise<T>): Promise<T> {
+    await this.acquire(time)
     try {
+      remaining(time)
       return await fn()
     } finally {
-      this.active--
-      this.queue.shift()?.()
+      this.release()
     }
   }
 }
 
-export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
-
-export async function fetchJson<T>(url: string, init: RequestInit, ms: number): Promise<{ res: Response; body: T | null }> {
-  const ctrl = new AbortController()
-  const t = setTimeout(() => ctrl.abort(), ms)
+export async function fetchJson<T>(url: string, init: RequestInit, time: RequestTime, maxMs: number, reserve: () => void) {
+  const attempt = { ...time, deadline: Math.min(time.deadline, Date.now() + maxMs) }
+  const timer = timedSignal(attempt)
   try {
-    const res = await fetch(url, { ...init, signal: ctrl.signal })
-    try {
-      return { res, body: await res.json() as T }
-    } catch (e) {
-      if (e instanceof SyntaxError) return { res, body: null }
+    reserve()
+    const res = await fetch(url, { ...init, signal: timer.signal })
+    const body: T | null = await res.json().catch((e) => {
+      if (e instanceof SyntaxError) return null
       throw e
-    }
+    })
+    timer.signal.throwIfAborted()
+    remaining(attempt)
+    if (res.status === 408 || res.status === 504) throw new ApiError('upstream_timeout')
+    return { res, body }
   } catch (e) {
-    if (ctrl.signal.aborted) throw new Error(`timeout after ${ms}ms`)
-    throw e
+    timer.signal.throwIfAborted()
+    if (e instanceof ApiError) throw e
+    throw new ApiError('upstream_invalid')
   } finally {
-    clearTimeout(t)
+    timer.dispose()
   }
 }
 

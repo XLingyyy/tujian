@@ -1,5 +1,10 @@
 import { config } from './config.ts'
-import { fetchJson, parseJsonObject } from './util.ts'
+import { ApiError } from './errors.ts'
+import { AttemptBudget } from './limits.ts'
+import { fetchJson, parseJsonObject, Semaphore, type RequestTime } from './util.ts'
+
+const gate = new Semaphore(config.modelConcurrency, config.modelQueue, config.queueWaitMs)
+const attempts = new AttemptBudget(config.windowMs, config.modelBurst, config.modelDaily)
 
 type Part = { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }
 export interface Msg {
@@ -24,7 +29,7 @@ export const onUsage = (fn: ((u: Usage) => void) | null) => {
 export async function chatJson<T>(
   model: string,
   messages: Msg[],
-  opts: { maxTokens?: number; temperature?: number; validate?: (x: T) => boolean } = {},
+  opts: { maxTokens?: number; temperature?: number; validate?: (x: T) => boolean; time?: RequestTime } = {},
   retryBadJson = true,
 ): Promise<T> {
   const body: Record<string, unknown> = {
@@ -40,35 +45,41 @@ export async function chatJson<T>(
     body.reasoning = config.reasoning === 'off' ? { enabled: false } : { effort: config.reasoning, exclude: true }
   }
   if (config.llmBaseUrl.includes('openrouter.ai')) body.usage = { include: true } // returns usage.cost (USD)
-  const started = Date.now()
-  const { res, body: json } = await fetchJson<{
-    choices?: { message?: { content?: string }; finish_reason?: string }[]
-    error?: { message?: string }
-    usage?: { cost?: number; prompt_tokens?: number; completion_tokens?: number }
-  }>(
-    `${config.llmBaseUrl}/chat/completions`,
-    {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${config.llmKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    },
-    20_000,
-  )
-  if (!res.ok || !json?.choices?.[0]?.message?.content) {
-    throw new Error(`LLM ${res.status}: ${json?.error?.message ?? `empty reply (finish=${json?.choices?.[0]?.finish_reason})`}`)
-  }
-  const u = json.usage
-  const ms = Date.now() - started
-  console.log(`[llm] ${model} ${ms}ms${typeof u?.cost === 'number' ? ` $${u.cost.toFixed(5)}` : ''}`)
-  usageHook?.({ model, ms, cost: u?.cost, promptTokens: u?.prompt_tokens, completionTokens: u?.completion_tokens })
-  try {
-    const parsed = parseJsonObject<T>(json.choices[0].message.content)
-    if (opts.validate && !opts.validate(parsed)) throw new Error('LLM response has invalid JSON structure')
-    return parsed
-  } catch (e) {
-    // seed-2.0-mini returned malformed JSON on 1 of 90 benchmark images (2026-11-18): one retry beats a failed scan
-    if (!retryBadJson) throw e
-    console.warn(`[llm] ${model} returned malformed JSON, retrying once`)
-    return chatJson<T>(model, messages, opts, false)
+  const time = opts.time ?? { deadline: Date.now() + config.modelDeadlineMs }
+  const payload = JSON.stringify(body)
+  for (let i = 0; ; i++) {
+    const enqueued = Date.now()
+    const json = await gate.run(time, async () => {
+      if (config.paused) throw new ApiError('service_unavailable')
+      const started = Date.now()
+      const { res, body: data } = await fetchJson<{
+        choices?: { message?: { content?: string } }[]
+        error?: { code?: number | string; type?: string }
+        usage?: { cost?: number; prompt_tokens?: number; completion_tokens?: number }
+      }>(`${config.llmBaseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${config.llmKey}`, 'Content-Type': 'application/json' },
+        body: payload,
+      }, time, config.modelAttemptMs, () => attempts.take())
+      const code = data?.error?.code
+      if (res.status === 402 || Number(code) === 402 || code === 'insufficient_quota' || data?.error?.type === 'insufficient_quota') {
+        throw new ApiError('budget_exhausted')
+      }
+      const content = data?.choices?.[0]?.message?.content
+      if (!res.ok || data?.error || typeof content !== 'string') throw new ApiError('upstream_invalid')
+      const u = data?.usage
+      const ms = Date.now() - started
+      console.log(`[llm] ${model} ${ms}ms queue=${started - enqueued}ms${typeof u?.cost === 'number' ? ` $${u.cost.toFixed(5)}` : ''}`)
+      usageHook?.({ model, ms, cost: u?.cost, promptTokens: u?.prompt_tokens, completionTokens: u?.completion_tokens })
+      return content
+    })
+    try {
+      const parsed = parseJsonObject<T>(json)
+      if (!opts.validate || opts.validate(parsed)) return parsed
+    } catch {
+      // A malformed reply and an invalid schema share a single retry allowance.
+    }
+    if (!retryBadJson || i > 0) throw new ApiError('upstream_invalid')
+    console.warn('[llm] invalid model output, retrying once')
   }
 }

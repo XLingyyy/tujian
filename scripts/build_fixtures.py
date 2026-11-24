@@ -7,13 +7,14 @@ content excerpts, so data/ is git-ignored and must not be deployed.
 """
 import json
 import sys
+from pathlib import Path
 from collections import defaultdict
 
 QUERY_TYPES_USED_LIVE = {2, 3}  # "X 经历 记忆", "关于X 你有什么难忘的事"
 
 
 def main(src: str, dst: str) -> None:
-    data = json.load(open(src, encoding="utf-8"))
+    data = json.loads(Path(src).read_text(encoding="utf-8"))
     by_object = defaultdict(list)
     for s in data["samples"]:
         if s["experiment"] != "main":
@@ -48,7 +49,9 @@ def main(src: str, dst: str) -> None:
         "note": "DEV ONLY. Derived from research/story_samples_05.json. Do not deploy or publish.",
         "objects": {k: v for k, v in sorted(by_object.items())},
     }
-    json.dump(out, open(dst, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    path = Path(dst)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
     total = sum(len(v) for v in by_object.values())
     usable = sum(1 for v in by_object.values() for c in v if c["label"]["usable"])
     live = sum(1 for v in by_object.values() for c in v if c["live"])

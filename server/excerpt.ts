@@ -2,9 +2,26 @@
 const LOOSE = /[\s\p{P}\p{S}]/u
 const CLOSERS = /[。！？!?…”’」』）)]/
 
-function finishShortExcerpt(original: string, from: number, to: number): string {
+const SENTENCE_END = /[。！？!?…\n]/
+const endsSentence = /(?:[。！？!?….]|\n)[”’」』）)]*\s*$/u
+
+interface Excerpt {
+  text: string
+  shortened: boolean
+  truncated: boolean
+}
+
+function sliceExcerpt(original: string, from: number, to: number, shortened = false): Excerpt {
+  // Keep surrogate pairs intact at a hard length limit.
+  if (to < original.length && /[\uD800-\uDBFF]/.test(original[to - 1])) to--
+  const slice = original.slice(from, to)
+  const rest = original.slice(to)
+  return { text: slice.trim(), shortened, truncated: !!rest.trim() && !endsSentence.test(slice) && !/^[^\S\n]*\n/.test(rest) }
+}
+
+function finishShortExcerpt(original: string, from: number, to: number) {
   const fragment = original.slice(from, to)
-  if (fragment.length >= 40 || /[。！？!?…][”’」』）)]*$/.test(fragment)) return fragment.trim()
+  if (fragment.length >= 40 || /[。！？!?…][”’」』）)]*$/.test(fragment)) return sliceExcerpt(original, from, to)
   const tail = original.slice(to, from + 120)
   const end = tail.search(/[。！？!?…]/)
   if (end >= 0) {
@@ -14,7 +31,7 @@ function finishShortExcerpt(original: string, from: number, to: number): string 
     const comma = tail.lastIndexOf('，')
     if (comma >= 0) to += comma + 1
   }
-  return original.slice(from, to).trim()
+  return sliceExcerpt(original, from, to)
 }
 
 /**
@@ -24,11 +41,15 @@ function finishShortExcerpt(original: string, from: number, to: number): string 
  * line break and the model adds "。": 6 of 18 game picks on 2026-11-18), and the slice returned is
  * always the original's own text. Anything else (reordered, retyped) falls back to a deterministic cut.
  */
-export function verifyExcerpt(excerpt: string, original: string): string | null {
+export function verifyExcerpt(excerpt: string, original: string): Excerpt | null {
   const e = excerpt.trim().replace(/^["“「]|["”」]$/g, '')
   if (e.length < 12) return null
   const exact = original.indexOf(e)
-  if (exact >= 0) return finishShortExcerpt(original, exact, exact + e.length)
+  if (exact >= 0) {
+    let to = exact + e.length
+    while (to < original.length && CLOSERS.test(original[to])) to++
+    return finishShortExcerpt(original, exact, to)
+  }
   // iterate by code point (emoji are symbols too); idx maps each code unit of `flat` back to `original`
   let target = ''
   for (const ch of e) if (!LOOSE.test(ch)) target += ch
@@ -51,21 +72,23 @@ export function verifyExcerpt(excerpt: string, original: string): string | null 
   return finishShortExcerpt(original, from, to)
 }
 
-const SENTENCE_END = /[。！？!?\n]/
-
-/** Keep cards short: prefer a sentence end. The text is always a continuous original slice; when it has
- *  to stop mid-sentence, the "…" (ours, not the model's) tells the reader it goes on (2/27 eval-pick
- *  excerpts on 2026-11-18 had no sentence end within 160 chars). */
-export function trimExcerpt(excerpt: string, max = 160, min = 40): string {
-  const e = excerpt.trim()
-  if (e.length <= max) return e
-  for (let i = max - 1; i >= min; i--) if (SENTENCE_END.test(e[i])) return e.slice(0, i + 1).trim()
+/** Clip an already located original slice. Only the card metadata carries the mid-sentence marker. */
+export function trimExcerpt(excerpt: Excerpt, max = 160, min = 40): Excerpt {
+  const e = excerpt.text
+  if (e.length <= max) return excerpt
+  for (let i = max - 1; i >= min - 1; i--) {
+    if (SENTENCE_END.test(e[i])) {
+      let end = i + 1
+      while (end < max && CLOSERS.test(e[end])) end++
+      return sliceExcerpt(e, 0, end, true)
+    }
+  }
   const comma = e.lastIndexOf('，', max - 1)
-  return `${e.slice(0, comma >= min ? comma : max).trim()}…`
+  return sliceExcerpt(e, 0, comma >= min ? comma : max, true)
 }
 
 /** Deterministic excerpt: the sentence(s) around the first mention of any name, <= max chars. */
-export function fallbackExcerpt(original: string, names: string[], max = 120): string {
+export function fallbackExcerpt(original: string, names: string[], max = 120): Excerpt {
   const text = original.trim()
   let hit = -1
   for (const n of names) {
@@ -83,5 +106,6 @@ export function fallbackExcerpt(original: string, names: string[], max = 120): s
     }
     end++
   }
-  return text.slice(start, Math.min(end, start + max)).trim()
+  const to = Math.min(end, start + max)
+  return sliceExcerpt(text, start, to, to < text.length)
 }
