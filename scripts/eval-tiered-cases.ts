@@ -12,15 +12,17 @@ const dataUrl = (p: string) => `data:image/${p.endsWith('.png') ? 'png' : 'jpeg'
 for (const p of photos) {
   for (const mode of ['legacy', 'tiered'] as const) {
     for (let i = 0; i < repeats; i++) {
+      const run = `${basename(p)} ${mode} #${i + 1}`
       try {
         const id = await identify(dataUrl(p), undefined, undefined, '', undefined, mode === 'tiered' ? 'tiered-v1' : undefined)
+        console.log(`${run}: take=${JSON.stringify(id.take ?? null)} expansion=${JSON.stringify(id.searchPlan?.expansion ?? null)}`)
         const s = await evaluateScan(id)
         const st = s.result?.story
         console.log(
-          `${basename(p)} ${mode} #${i + 1}: ${id.kind} label=${id.label} plan=${JSON.stringify(id.searchPlan ?? id.queryNames)} → ${st ? `CARD [${s.result?.match?.kind ?? '-'}:${s.result?.match?.topic ?? ''}] 《${st.title.slice(0, 30)}》 ${st.excerpt.slice(0, 30)}` : `none (${s.stop})`}`,
+          `${run}: ${id.kind} label=${id.label} plan=${JSON.stringify(id.searchPlan ?? id.queryNames)} → ${st ? `CARD [${s.result?.match?.kind ?? '-'}:${s.result?.match?.topic ?? ''}] 《${st.title.slice(0, 30)}》 ${st.excerpt.slice(0, 30)}` : `none (${s.stop})`}`,
         )
       } catch (e) {
-        console.log(`${basename(p)} ${mode} #${i + 1}: ERROR ${(e as Error).message}`)
+        console.log(`${run}: ERROR ${(e as Error).message}`)
       }
     }
   }

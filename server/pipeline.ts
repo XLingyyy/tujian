@@ -9,6 +9,7 @@ import { chatJson } from './llm.ts'
 import { MAX_USER_TURNS, NOTE_EXAMPLES, identifyMessages, pickMessages, replyMessages } from './prompts.ts'
 import { remaining, type RequestTime } from './util.ts'
 import { searchZhihu } from './zhihu.ts'
+import { cleanSongTake, parseSongName } from './song.ts'
 
 const clip = (s: unknown, n: number) => (typeof s === 'string' ? s.trim().slice(0, n) : '')
 export const MEDIA: Media[] = ['game', 'song', 'video']
@@ -18,7 +19,7 @@ const pickRandom = <T,>(xs: T[]) => xs[Math.floor(Math.random() * xs.length)]
 
 // ---------- 1. identify ----------
 
-type IdentifyRaw = Partial<IdentifyResult> & { landmark?: string; title?: string; artist?: string; expansion?: SearchPlan['expansion'] }
+type IdentifyRaw = Partial<IdentifyResult> & { landmark?: string; title?: string; artist?: string; expansion?: SearchPlan['expansion']; takeLyric?: unknown }
 
 function tieredNames(raw: IdentifyRaw, media: Media, title: string, artist: string) {
   const aliases = Array.isArray(raw.queryNames) ? raw.queryNames.map(n => clip(n, TITLE_MAX)).filter(Boolean) : []
@@ -31,13 +32,20 @@ function tieredNames(raw: IdentifyRaw, media: Media, title: string, artist: stri
     if ([clip(raw.scene, 40), ...aliases].some(s => styleOnly.test(s))) return null
   }
   const expansion = raw.expansion
+  if (media === 'song') {
+    const bare = `《${title}》`
+    const exactNames = artist ? [`${artist}的${bare}`, bare] : [bare]
+    const similar = expansion?.kind === 'similar' && parseSongName(expansion.name, title)
+    const searchPlan: SearchPlan = { exactNames }
+    if (similar) searchPlan.expansion = { kind: 'similar', name: similar.name }
+    const take = cleanSongTake(raw.take, title, raw)
+    return { label, queryNames: exactNames, searchPlan, ...(take && { take }) }
+  }
   // For landmarks an upper category ("铁塔") introduces unrelated places. Only a confirmed prototype qualifies.
   const allowedKind = landmark ? 'prototype' : 'category'
   const expansionName = clip(expansion?.name, TITLE_MAX)
   const expand = !media && expansion?.kind === allowedKind && expansionName && expansionName !== label
-  const names = media === 'song'
-    ? [artist ? `${artist}的《${title}》` : `《${title}》`, `《${title}》`]
-    : [label, ...aliases]
+  const names = [label, ...aliases]
   const exactNames = [...new Set(names.filter(n => n && !(expand && n === expansionName)))].slice(0, 2)
   const searchPlan: SearchPlan = { exactNames, ...(expand && { expansion: { kind: allowedKind, name: expansionName } }) }
   return { label, queryNames: exactNames, searchPlan }
@@ -92,7 +100,9 @@ export const queriesFor = (name: string) => [`关于${name} 你有什么难忘�
 const ENOUGH = 8
 const MAX_TO_JUDGE = 16
 
-export async function findCandidates(names: string[], exclude: string[], time: RequestTime = { deadline: Date.now() + config.searchDeadlineMs }) {
+export async function findCandidates(names: string[], exclude: string[], time: RequestTime = { deadline: Date.now() + config.searchDeadlineMs }, mode?: MatchMode) {
+  const song = mode === 'tiered-v1' && names.length === 1 && parseSongName(names[0])
+  if (song) names = [song.name, `《${song.title}》`]
   const seen = new Set(exclude)
   const out: Candidate[] = []
   const queries: string[] = []
@@ -184,13 +194,18 @@ export function mentionsSong(c: Candidate, title: string) {
 export async function pick(label: string, names: string[], candidates: Candidate[], scene = '', media: Media = '', userNote = '', time?: RequestTime, match?: StoryMatch): Promise<PickResult> {
   const matchField = match ? { match } : {}
   const topic = match?.topic ?? label
-  const fallbackQuestion = media ? `你和${label}有什么故事吗？` : `你的${label}有什么故事吗？`
+  const similar = match?.kind === 'similar' ? parseSongName(topic, label) : undefined
+  const fallbackQuestion = similar ? `你最早在哪儿听到《${label}》的？` : media ? `你和${label}有什么故事吗？` : `你的${label}有什么故事吗？`
   // The model alone matched "没有人心疼我" to a story about someone saying "你好让人心疼".
-  if (media === 'song' && names.some((n) => n.includes(`《${label}》`))) candidates = candidates.filter((c) => mentionsSong(c, label))
+  if (media === 'song' && (similar || names.some(n => n.includes(`《${label}》`)))) {
+    candidates = candidates.filter(c => mentionsSong(c, similar?.title ?? label))
+  }
   if (!candidates.length) {
     return { ...matchField, story: null, note: `这次没找到有人讲过${topic}的故事。`, question: fallbackQuestion, checked: 0 }
   }
-  if (!llmLive()) return { ...mockPick(label, names, candidates, match), ...matchField }
+  if (!llmLive()) {
+    return { ...mockPick(label, names, candidates, match), ...(similar && { question: fallbackQuestion }), ...matchField }
+  }
 
   const artist = media === 'song' ? names[0]?.match(/^(.+)的《(.+)》$/)?.[1] : undefined
   const ids = new Set(candidates.map((_, i) => 'c' + (i + 1)))
@@ -216,7 +231,9 @@ export async function pick(label: string, names: string[], candidates: Candidate
   const verdict = Array.isArray(r.verdicts) ? r.verdicts.find((v) => v.id === chosenId) : undefined
   const consistent = !!verdict && verdict.usable === true && verdict.type === 'E'
   const note = clip(r.note, 60)
-  const question = clip(r.question, 40) || fallbackQuestion
+  const asked = clip(r.question, 40)
+  const question = similar && (!asked.includes(`《${label}》`) || asked.includes(similar.title) || !/[？?]$/.test(asked))
+    ? fallbackQuestion : asked || fallbackQuestion
   if (!chosen || !consistent) {
     if (chosen) console.warn(`[pick] chosen ${chosenId} contradicts its verdict ${JSON.stringify(verdict)}; dropped`)
     return { ...matchField, story: null, note: `这次没找到有人讲过${topic}的亲身经历。`, question, checked: candidates.length }
@@ -226,7 +243,7 @@ export async function pick(label: string, names: string[], candidates: Candidate
   // mention. It made cards worse: the model quotes the moving part, the mention is usually in the
   // set-up sentence. Centrality is enforced in the prompt instead.
   const verified = verifyExcerpt(r.excerpt ?? '', chosen.text)
-  const rawExcerpt = verified ?? fallbackExcerpt(chosen.text, match ? [topic] : [label, ...names])
+  const rawExcerpt = verified ?? fallbackExcerpt(chosen.text, match ? [similar?.title ?? topic] : [label, ...names])
   const excerpt = trimExcerpt(rawExcerpt)
   const supported = (verified && !excerpt.shortened) || containsEvidence(excerpt.text, r.noteEvidence)
   const finalNote = cleanNote(supported ? note : '', topic)

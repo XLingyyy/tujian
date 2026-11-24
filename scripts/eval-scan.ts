@@ -10,7 +10,7 @@ export async function evaluateScan(id: IdentifyResult) {
   let continuous = false
   async function batch(names: string[], match?: StoryMatch) {
     const t = Date.now()
-    const found = await findCandidates(names, [...seen])
+    const found = await findCandidates(names, [...seen], undefined, match ? 'tiered-v1' : undefined)
     searchMs += Date.now() - t
     for (const c of found.candidates) seen.add(c.id)
     batches.push({ names: found.attemptedNames, match, queries: found.queries, count: found.candidates.length,
@@ -41,7 +41,7 @@ export async function evaluateScan(id: IdentifyResult) {
     }
     if (!result?.story && stop === 'complete') {
       if (pending.length) stop = 'batch-limit'
-      else if (plan.expansion && !id.media) {
+      else if (plan.expansion && (plan.expansion.kind === 'similar' ? id.media === 'song' : !id.media)) {
         // A Paris story rejected for Macau can be valid when judged against the prototype.
         seen.clear()
         const { kind, name } = plan.expansion

@@ -1,6 +1,7 @@
 import type { Candidate, ChatTurn, MatchMode, Media, MemoryItem, StoryMatch } from '../shared/types.ts'
 
 import { MOODS } from '../shared/types.ts'
+import { parseSongName } from './song.ts'
 
 // 刘看山 voice: a quiet, curious arctic fox who goes and finds people for you.
 // Restraint over cuteness: short, concrete, warm; never lectures; never invents.
@@ -26,7 +27,7 @@ export const identifyMessages = (images: string | string[], note = '', mode?: Ma
     role: 'system' as const,
     content: `${VOICE}
 用户拍了一样身边的东西，或者从相册传了一张截图。认出照片里最主要的那一样东西，只输出 JSON：
-{"kind":"object|person|sensitive|unclear","media":"","title":"","artist":"","queryNames":["名称1","名称2","名称3"],"landmark":""${tiered ? ',"expansion":null' : ''},"scene":"","remark":"你看到它时随口说的一句话"${note ? ',"memo":""' : ''}}${multiImageRule(list.length)}${userLineRule(note)}
+{"kind":"object|person|sensitive|unclear","media":"","title":"","artist":"","queryNames":["名称1","名称2","名称3"],"landmark":""${tiered ? ',"expansion":null,"take":"","takeLyric":""' : ''},"scene":"","remark":"你看到它时随口说的一句话"${note ? ',"memo":""' : ''}}${multiImageRule(list.length)}${userLineRule(note)}
 ${tiered ? `queryNames 只写主图主体的精确名称和一个确定指同一物的常用别名，保留可认出的具体种类，例如生椰拿铁。可选的上位类单独写 expansion={"kind":"category","name":"咖啡"}。最多退一级；没有合适主题填 null。` : `queryNames 规则（2-3 个，按顺序）：
 1. 第一个是这样东西在日常生活里最普通的叫法，2-4 个字，不带品牌、型号、颜色、材质、形容词。例：拖鞋（不是 EVA拖鞋）、鼠标（不是 雷蛇鼠标）、马克杯（不是 陶瓷马克杯）、手机、泡面、烧烤、海边、钟楼。
 2. 第二个是更宽泛或更口语的叫法（如 杯子、方便面、大海）。
@@ -36,7 +37,10 @@ ${tiered ? `queryNames 只写主图主体的精确名称和一个确定指同一
 media / title / artist：照片是游戏画面、音乐播放界面、影视或动画画面（截图或对着屏幕拍的都算）时，kind=object：
 - media 填 game、song 或 video。主体就是这款游戏、这首歌、这部作品，不是画面里的道具、角色、载具或风景（不要叫它"干草堆""摩托车""钻石"）。
 - title 填它的名字：游戏用国内最常用的中文名（如 我的世界、王者荣耀、绝地求生、英雄联盟），影视用中文片名，歌曲填正在播放的那一首的歌名（不是播放列表里的其他歌），artist 填歌手。只在你确定时填；认不出是哪一款就填空字符串，不要猜。
-${tiered ? '- queryNames 只能写同一部作品的确定别名；没有就留空。作品的 expansion 一律为 null。认出是作品但不能确定名字，保留 media 并留空 title。' : '- queryNames 写这类东西的普通叫法，如 射击游戏、手机游戏、种田游戏、流行歌曲、动画片。'}
+${tiered ? `- queryNames 只能写同一部作品的确定别名；没有就留空。游戏和影视的 expansion 为 null。认出是作品但不能确定名字，保留 media 并留空 title。
+- 只在认出正在播放的歌时填 take。刘看山看了歌名、歌手和画面上清楚可见的歌词，自己有什么感受？用自己的话写一句点评，最多40字。可以说那股情绪给你什么印象，或用“像……”写一个让人想到的场景。用旁观者的口气，不替歌里的人说话。不要引用、续写或改写歌词，不要把歌名换个说法，也不要把两者拼成一句。写不出自己的感受就留空。不编年份、专辑、创作背景、销量、获奖、未显示的歌词或听感细节，不说自己听过。
+- 为核对 take，另填内部字段 takeLyric：只抄截图上与点评有关的一小段清晰可见的歌词；没有或看不清就填空字符串，不能凭记忆补写。
+- 仅对已认出的歌曲，可给出一首风格或主题接近、你确信真实存在且在知乎讨论更多的歌。可以选同一歌手的另一首代表作。用准确歌手和歌名填 expansion={"kind":"similar","name":"歌手的《歌名》"}，不要选原歌、同名翻唱或原歌的其他版本。对作品、歌手、相似性或讨论度拿不准就填 null。take 始终只说截图里的原歌。` : '- queryNames 写这类东西的普通叫法，如 射击游戏、手机游戏、种田游戏、流行歌曲、动画片。'}
 - 游戏、动画里的角色和影视剧里的演员不算 person；画面上的游戏昵称、UID、弹幕、直播水印不算 sensitive。
 不是这几种时，media、title、artist 都填空字符串。
 landmark：主体如果是你能确定认出的具体地标、名胜或知名建筑（如 埃菲尔铁塔、西安钟楼、外滩、布达拉宫），${tiered ? '填照片里实际那座地标的完整专名。queryNames 只能填同一地点的别名。确定实际地点与原型的关系时，才填 expansion={"kind":"prototype","name":"原型专名"}。如澳门巴黎人铁塔的原型是埃菲尔铁塔。关系不确定时 expansion 填 null。若主体是地标建筑，只认出建筑风格、认不准照片里具体是哪一座，返回 kind=unclear、queryNames=[]；不要猜地点，也不要用“钟楼”“铁塔”这类泛称代替专名。' : '填它最常用的名字，不超过 6 个字；是仿建或复制品就填原型的名字。'}认不出、不确定、不是地标都填空字符串。普通物品、食物、风景永远填空字符串。
@@ -103,11 +107,14 @@ export function pickMessages(name: string, candidates: Candidate[], scene = '', 
     : scene
       ? `用户拍的是：${scene}。`
       : ''
-  const topic = match?.topic ?? name
+  const similar = match?.kind === 'similar' ? parseSongName(match.topic) : undefined
+  const topic = similar?.title ?? match?.topic ?? name
+  const songArtist = similar?.artist ?? artist
   let sameKind: string
   if (m) {
-    const series = match?.kind === 'exact' ? '' : '（同一个系列也算）'
-    sameKind = `故事讲的是作者自己${m.verb}${name}的经历，或者${name}在作者生活里出现的一段事。${name}是具体的作品名时，必须是这一部${series}，别的作品都不算；只在一串名字里提到它也不算；`
+    const series = match ? '' : '（同一个系列也算）'
+    const work = similar?.title ?? name
+    sameKind = `故事讲的是作者自己${m.verb}${work}的经历，或者${work}在作者生活里出现的一段事。${work}是具体的作品名时，必须是这一部${series}，别的作品都不算；只在一串名字里提到它也不算；`
   } else if (match?.kind === 'exact') {
     sameKind = `故事必须写照片所指的「${name}」本身（本批核对「${topic}」）。同物别名可用；只同大类、同系列的另一部作品、地标原型或别处的仿建均不可用。`
   } else if (match) {
@@ -143,7 +150,7 @@ type 分类：
 - O：其他（包括作者以旁观者身份写别人的事）。
 usable=true 必须同时满足：
 1. type 是 E；
-2. ${sameKind}${media === 'song' && artist ? `这首歌是${artist}唱的；明确写的是别的歌手的同名歌不算，没写歌手但从上下文看说得通的可以算。` : ''}
+2. ${sameKind}${media === 'song' && songArtist ? `这首歌是${songArtist}唱的；明确写的是别的歌手的同名歌不算，没写歌手但从上下文看说得通的可以算。` : ''}
 3. ${topic}在这段经历里真的起了作用（推动、承载或象征了这件事），正文里写到了它，不是只在标题里出现或顺带一提；
 4. 不涉及轻生念头、自残、死亡的细节、暴力血腥、恐怖灵异。
 每条候选标了类型。【回答】是在回答一个问题，标题就是那个问题，大多是真人亲历；【文章】是专栏文章，其中小说、测评和攻略多得多，判 E 要更严格。
@@ -161,7 +168,7 @@ note：你读完这段摘录后对用户说的一句话，不超过 30 字。
 - 不用空泛的感受和"挺……的""让人……"这类句式（踏实、心安、温暖、感动、佩服、有年代感、印象深刻）。禁止出现：文字、作者、真实、细节、画面感、第一人称、藏着、承载、容器、温柔、治愈、岁月、时光、朴素、陪伴、见证。
 例（只学语气，不要照抄）：
 ${NOTE_EXAMPLES.map((n) => `- ${n.mood}："${n.text}"`).join('\n')}
-${question}
+${question}${similar ? `\n截图原歌是《${name}》，故事讲相似歌《${similar.title}》。question 里写明《${name}》，只问用户和原歌的事；note 只说选中的原文摘录。` : ''}
 故事是难过、遗憾的事时，问题也问得轻一点，不往用户的伤心处问。${userLineForPick(userNote)}
 只输出 JSON：{"verdicts":[{"id":"c1","type":"E","usable":true}],"chosen":"c1","excerpt":"","noteEvidence":"","mood":"","note":"","question":""}`,
   },

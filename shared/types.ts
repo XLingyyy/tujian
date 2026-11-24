@@ -21,12 +21,12 @@ export type Media = 'game' | 'song' | 'video' | ''
 
 export type MatchMode = 'tiered-v1'
 export interface StoryMatch {
-  kind: 'exact' | 'category' | 'prototype'
+  kind: 'exact' | 'category' | 'prototype' | 'similar'
   topic: string
 }
 export interface SearchPlan {
   exactNames: string[]
-  expansion?: { kind: 'category' | 'prototype'; name: string }
+  expansion?: { kind: Exclude<StoryMatch['kind'], 'exact'>; name: string }
 }
 export interface SearchMeta {
   attemptedNames: string[]
@@ -42,6 +42,7 @@ export interface CandidateResult {
 
 export interface IdentifyResult {
   searchPlan?: SearchPlan
+  take?: string // 刘看山对截图中原歌的一句感受
   kind: IdentifyKind
   media: Media
   label: string // display name, e.g. 保温杯 (for a recognized work: its title, e.g. 我的世界)

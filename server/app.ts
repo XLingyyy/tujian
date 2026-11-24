@@ -9,6 +9,7 @@ import { MEDIA, TITLE_MAX, findCandidates, identify, pick, reply } from './pipel
 import { ApiError } from './errors.ts'
 import { IpLimiter } from './limits.ts'
 import { readCandidates } from './candidate.ts'
+import { parseSongName } from './song.ts'
 import { originMatcher, Semaphore, type RequestTime } from './util.ts'
 
 const NAME_MAX = TITLE_MAX + 20 // a song searches as 歌手的《歌名》
@@ -59,10 +60,15 @@ const searchNames = (x: unknown, tiered: boolean) => {
     /^.{1,20}的《.{1,60}》$/u.test(n) ? n : n.slice(0, NAME_MAX))
 }
 
-function readMatch(raw: unknown, media: Media): StoryMatch | undefined {
+function readMatch(raw: unknown, media: Media, label: string): StoryMatch | undefined {
   if (raw === undefined) return
   if (!raw || typeof raw !== 'object') throw new ApiError('invalid_request')
   const { kind, topic } = raw as Partial<StoryMatch>
+  if (kind === 'similar') {
+    const song = media === 'song' && parseSongName(topic, label)
+    if (!song) throw new ApiError('invalid_request')
+    return { kind, topic: song.name }
+  }
   if ((kind !== 'exact' && kind !== 'category' && kind !== 'prototype') || (media && kind !== 'exact')
     || typeof topic !== 'string' || !topic.trim() || topic.trim().length > TITLE_MAX) throw new ApiError('invalid_request')
   return { kind, topic: topic.trim() }
@@ -100,7 +106,8 @@ app.post('/api/candidates', async (c) => {
   const exclude = Array.isArray(body.exclude)
     ? [...new Set(body.exclude.filter((id): id is string => typeof id === 'string').map((id) => id.slice(0, 300)).reverse())].slice(0, 500)
     : []
-  const { candidates, usedName, queries, partial, attemptedNames, hasUndelivered } = await findCandidates(names, exclude, c.get('time'))
+  const mode = body.matchMode === 'tiered-v1' ? body.matchMode : undefined
+  const { candidates, usedName, queries, partial, attemptedNames, hasUndelivered } = await findCandidates(names, exclude, c.get('time'), mode)
   if (partial) c.header('X-Search-Partial', '1')
   console.log(`[candidates] ${Date.now() - t}ms name=${usedName} n=${candidates.length} partial=${partial}`)
   return c.json<CandidateResult & { ok: true }>({ ok: true, candidates, usedName, queries, searchMeta: { attemptedNames, partial, hasUndelivered } })
@@ -115,7 +122,7 @@ app.post('/api/pick', async (c) => {
   const scene = typeof body.scene === 'string' ? body.scene.slice(0, 60) : ''
   const media = MEDIA.includes(body.media as never) ? (body.media as Media) : ''
   const note = typeof body.note === 'string' ? body.note.trim().slice(0, 100) : ''
-  const result = await pick(label, searchNames(body.names, body.match !== undefined), candidates, scene, media, note, c.get('time'), readMatch(body.match, media)) // body.memory ignored on purpose (see pickMessages)
+  const result = await pick(label, searchNames(body.names, body.match !== undefined), candidates, scene, media, note, c.get('time'), readMatch(body.match, media, label)) // body.memory ignored on purpose (see pickMessages)
   console.log(`[pick] ${Date.now() - t}ms label=${label} chosen=${result.story ? result.story.url.split('?')[0] : 'none'} src=${result.story?.excerptSource ?? '-'}`)
   return c.json({ ok: true, ...result })
 })
