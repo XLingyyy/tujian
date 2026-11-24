@@ -5,8 +5,13 @@ export class ApiError extends Error {
     message: string,
     public code?: string,
     public status?: number,
+    public retryAfter?: number, // seconds, when the server knows (rate limit window, daily budget)
   ) {
     super(message)
+  }
+  /** Trying again right away cannot help: lookups are switched off or out of budget (the 图鉴 still works). */
+  get final() {
+    return this.code === 'budget_exhausted' || this.code === 'service_unavailable'
   }
 }
 
@@ -19,7 +24,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 /** The CloudBase gateway answers 502/503/504 with an HTML page when the instance is not up (cold start). */
 const GATEWAY = new Set([502, 503, 504])
 
-async function post<T>(path: string, body: unknown, timeoutMs = 45_000): Promise<T> {
+async function post<T>(path: string, body: unknown, timeoutMs = 45_000, onHeaders?: (h: Headers) => void): Promise<T> {
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), timeoutMs)
   try {
@@ -37,7 +42,8 @@ async function post<T>(path: string, body: unknown, timeoutMs = 45_000): Promise
       }
       throw new ApiError('网络不太好，再试一次', undefined, res.status)
     }
-    if (!json.ok) throw new ApiError(json.error || '出了点问题，再试一次', json.code, res.status)
+    if (!json.ok) throw new ApiError(json.error || '出了点问题，再试一次', json.code, res.status, json.retryAfterSeconds)
+    onHeaders?.(res.headers)
     return json
   } catch (e) {
     if (e instanceof ApiError) throw e
@@ -103,8 +109,14 @@ export const api = {
   /** images[0] is the main shot; the rest are more of the same scene. `note`: the user's optional line. */
   identify: (images: string[], hint?: string, note = '') =>
     post<IdentifyResult>('/api/identify', { image: images[0], images: images.slice(1), hint, note }),
-  candidates: (names: string[], exclude: string[]) =>
-    post<{ candidates: Candidate[]; usedName: string; queries: string[] }>('/api/candidates', { names, exclude }),
+  /** `partial`: one of the searches failed (X-Search-Partial), so "no story" may only mean "not searched yet". */
+  candidates: async (names: string[], exclude: string[]) => {
+    let partial = false
+    const r = await post<{ candidates: Candidate[]; usedName: string; queries: string[] }>('/api/candidates', { names, exclude }, undefined, (h) => {
+      partial = h.get('X-Search-Partial') === '1'
+    })
+    return { ...r, partial }
+  },
   pick: (label: string, names: string[], candidates: Candidate[], scene = '', media: Media = '', note = '') =>
     post<PickResult>('/api/pick', { label, names, candidates, scene, media, note }),
   reply: (label: string, excerpt: string, turns: ChatTurn[], memory: MemoryItem[], note = '') =>

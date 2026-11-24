@@ -81,7 +81,8 @@ export function ScanFlow({ cards, health, ready, unsaved, onFlush, onSave, onUpd
   const [card, setCard] = useState<SavedCard>()
   const [flipped, setFlipped] = useState(false)
   const [error, setError] = useState('')
-  const [errorFrom, setErrorFrom] = useState<'scan' | 'photo'>('scan') // a failed scan can be retried with the same photos
+  // 'scan': can be retried with the same photos; 'photo': the picked file was unreadable; 'final': lookups are off / out of budget
+  const [errorFrom, setErrorFrom] = useState<'scan' | 'photo' | 'final'>('scan')
   const [waking, setWaking] = useState(false) // waiting for the API to come up before identifying
   const [notice, setNotice] = useState('')
   const [answer, setAnswer] = useState('')
@@ -229,7 +230,8 @@ export function ScanFlow({ cards, health, ready, unsaved, onFlush, onSave, onUpd
       searching.catch(() => {}) // a failure during the pause is handled at the await below, not reported as unhandled
       await sleep(1400)
       setPhase('searching')
-      const { candidates } = await searching
+      const { candidates, partial } = await searching
+      let incomplete = partial // part of the search failed: an empty result is not "nobody wrote about it"
       const c: ScanCtx = { scanId: uid(), ident: id, note: line, pool: [...candidates], used: new Set(), authors: new Set() }
       ctx.current = c
       setFound(candidates.length)
@@ -241,6 +243,7 @@ export function ScanFlow({ cards, health, ready, unsaved, onFlush, onSave, onUpd
         // nothing first-hand under the everyday name: try the broader names once
         setRetrying(true)
         const more = await api.candidates(id.queryNames.slice(1), [...seenFrom(cards), ...candidates.map((x) => x.id)])
+        incomplete ||= more.partial
         if (more.candidates.length) {
           c.pool.push(...more.candidates)
           setFound(more.candidates.length)
@@ -249,12 +252,13 @@ export function ScanFlow({ cards, health, ready, unsaved, onFlush, onSave, onUpd
         }
       }
       if (result.story) return await presentCard(result, c, id.label)
+      if (incomplete) throw new ApiError('知乎那边有一部分没搜完，照片还在，再试一次也许就有了', 'partial')
       setPick(result)
       setPhase('done')
     } catch (e) {
       setWaking(false)
       setError(e instanceof ApiError ? e.message : '出了点问题，再试一次')
-      setErrorFrom('scan')
+      setErrorFrom(e instanceof ApiError && e.final ? 'final' : 'scan')
       setPhase('error')
     }
   }
@@ -288,6 +292,7 @@ export function ScanFlow({ cards, health, ready, unsaved, onFlush, onSave, onUpd
         const more = await api.candidates(id.queryNames, [...seenFrom(cards), ...c.pool.map((x) => x.id)])
         c.pool.push(...more.candidates)
         result = await judge(unseen(more.candidates))
+        if (!result?.story && more.partial) throw new ApiError('知乎那边有一部分没搜完，等一下再找一次', 'partial')
       }
       if (ctx.current !== c) return
       if (result?.story) return await presentCard(result, c, id.label)
