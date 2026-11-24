@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Health } from '../../shared/types.ts'
-import { api } from './api.ts'
+import { ready } from './api.ts'
 import { Icon, Sprig, Waves } from './components/Art.tsx'
 import { CardSheet } from './components/CardSheet.tsx'
 import { Collection } from './components/Collection.tsx'
@@ -9,6 +9,8 @@ import { commitCards, loadCards, nextNo, type SavedCard } from './store.ts'
 
 type Tab = 'scan' | 'book'
 type Change = (stored: SavedCard[]) => SavedCard[]
+/** A change not stored yet, and the card it touches (so the card can say it is not saved). */
+type Pending = { change: Change; id: string }
 
 export default function App() {
   const [tab, setTab] = useState<Tab>('scan')
@@ -16,15 +18,27 @@ export default function App() {
   const [health, setHealth] = useState<Health | null>(null)
   const [openId, setOpenId] = useState<string | null>(null) // the card shown full size (from the album or the home page)
   const latest = useRef<SavedCard[]>([]) // memory copy for when IndexedDB is unavailable
-  const pending = useRef<Change[]>([]) // changes IndexedDB has not taken yet; replayed on every commit until one lands
+  const pending = useRef<Pending[]>([]) // changes IndexedDB has not taken yet; replayed on every commit until one lands
+  const [unsaved, setUnsaved] = useState<Set<string>>(new Set()) // cards shown but only in memory: a reload loses them
+
+  /** Wake the API (cold start) and learn its mode; a scan awaits the same attempt. */
+  const ensureReady = async () => {
+    const h = await ready()
+    if (h) setHealth(h)
+    return h
+  }
 
   useEffect(() => {
     void loadCards().then((c) => {
       latest.current = c
       setCards(c)
     })
-    void api.health().then(setHealth)
-  }, [])
+    void ensureReady()
+    // back from the background after a while: the instance may have gone cold, wake it before the next scan
+    const onVisible = () => document.visibilityState === 'visible' && void ensureReady()
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   /**
    * Apply a change to the stored 图鉴 (other tabs' cards included) and show the result. A change that fails
@@ -32,27 +46,34 @@ export default function App() {
    * is not dropped when storage works again (review 2026-11-19 #8). Changes are idempotent: one may be
    * replayed onto a copy that already has it.
    */
-  const commit = async (change: Change) => {
-    pending.current.push(change)
-    let sent: Change[] = []
+  const commit = async (change?: Pending) => {
+    if (change) pending.current.push(change)
+    let sent: Pending[] = []
     const stored = await commitCards((cs) => {
       sent = [...pending.current]
-      return sent.reduce((acc, f) => f(acc), cs)
+      return sent.reduce((acc, p) => p.change(acc), cs)
     })
     if (stored) {
-      pending.current = pending.current.filter((f) => !sent.includes(f))
+      pending.current = pending.current.filter((p) => !sent.includes(p))
       latest.current = stored
-    } else latest.current = change(latest.current) // earlier pending changes are already in memory
+    } else if (change) latest.current = change.change(latest.current) // earlier pending changes are already in memory
     setCards(latest.current)
+    setUnsaved(new Set(pending.current.map((p) => p.id)))
+    return !!stored
   }
+  /** 「再存一次」: replay what is pending. */
+  const flush = () => commit()
 
   /** Numbers the card at commit time and returns it as saved. */
   const save = async (draft: Omit<SavedCard, 'no'>): Promise<SavedCard> => {
     let saved = { ...draft, no: 0 } as SavedCard
-    await commit((stored) => {
-      const had = stored.find((c) => c.id === draft.id) // replayed: keep its number
-      saved = { ...draft, no: had?.no ?? nextNo(stored) }
-      return [...stored.filter((c) => c.id !== draft.id), saved]
+    await commit({
+      id: draft.id,
+      change: (stored) => {
+        const had = stored.find((c) => c.id === draft.id) // replayed: keep its number
+        saved = { ...draft, no: had?.no ?? nextNo(stored) }
+        return [...stored.filter((c) => c.id !== draft.id), saved]
+      },
     })
     return saved
   }
@@ -71,8 +92,11 @@ export default function App() {
           <ScanFlow
             cards={cards}
             health={health}
+            ready={ensureReady}
+            unsaved={unsaved}
+            onFlush={flush}
             onSave={save}
-            onUpdate={(c) => void commit((stored) => stored.map((x) => (x.id === c.id ? { ...c, no: x.no } : x)))}
+            onUpdate={(c) => void commit({ id: c.id, change: (stored) => stored.map((x) => (x.id === c.id ? { ...c, no: x.no } : x)) })}
             onOpen={setOpenId}
             onAll={() => setTab('book')}
           />
@@ -90,7 +114,7 @@ export default function App() {
           {cards.length ? <b>{cards.length}</b> : null}
         </button>
       </nav>
-      {openId ? <CardSheet cards={cards} id={openId} onNav={setOpenId} onClose={() => setOpenId(null)} /> : null}
+      {openId ? <CardSheet cards={cards} id={openId} unsaved={unsaved} onFlush={flush} onNav={setOpenId} onClose={() => setOpenId(null)} /> : null}
     </div>
   )
 }

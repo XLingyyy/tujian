@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Candidate, ChatTurn, Health, IdentifyResult, PickResult, Story } from '../../../shared/types.ts'
 import { api, ApiError } from '../api.ts'
+import { uid } from '../id.ts'
 import { placeholderPhoto, toJpeg } from '../image.ts'
 import { memoryFrom, seenFrom, type SavedCard } from '../store.ts'
 import { Icon } from './Art.tsx'
@@ -10,6 +11,7 @@ import { Kanshan, type Mood } from './Kanshan.tsx'
 import { Peek } from './Peek.tsx'
 import { Recent } from './Recent.tsx'
 import { MAX_SHOTS, Stager, type Shot } from './Stager.tsx'
+import { UnsavedNote } from './StoryCard.tsx'
 
 type Phase = 'idle' | 'staging' | 'looking' | 'named' | 'searching' | 'picking' | 'reveal' | 'done' | 'refused' | 'error'
 
@@ -26,6 +28,9 @@ const REFUSE: Record<string, string> = {
 interface Props {
   cards: SavedCard[]
   health: Health | null
+  ready: () => Promise<Health | null> // wakes the API (cold start); a scan waits for it
+  unsaved: Set<string> // cards IndexedDB has not taken yet
+  onFlush: () => Promise<boolean> // retry storing them
   onSave: (draft: Omit<SavedCard, 'no'>) => Promise<SavedCard> // numbers the card at commit time
   onUpdate: (card: SavedCard) => void
   onOpen: (id: string) => void // show a saved card full size
@@ -46,12 +51,24 @@ interface ScanCtx {
 const PICK_BATCH = 16
 /** A scan usually takes ~10 s; past this, 刘看山 says it is taking a while (design spec: loading feedback). */
 const SLOW_MS = 9000
+/** Waking the API is usually instant; past this, say that 看山 is getting ready (cold start can take ~30 s). */
+const WAKING_MS = 600
+const KANSHAN = `${import.meta.env.BASE_URL}kanshan/`
 
-export function ScanFlow({ cards, health, onSave, onUpdate, onOpen, onAll }: Props) {
+/** The identification of exactly these photos and this line, so 「再试一次」 after a later step failed does not pay for it again. */
+interface IdentMemo {
+  shots: Shot[]
+  note: string
+  id: IdentifyResult
+}
+
+export function ScanFlow({ cards, health, ready, unsaved, onFlush, onSave, onUpdate, onOpen, onAll }: Props) {
   const cameraRef = useRef<HTMLInputElement>(null)
   const albumRef = useRef<HTMLInputElement>(null)
   const ctx = useRef<ScanCtx | null>(null)
   const selection = useRef(0) // bumped per photo selection; a stale compression result is dropped
+  const identMemo = useRef<IdentMemo | null>(null)
+  const prefetched = useRef(false)
   const [processing, setProcessing] = useState(false) // photos are being resized
   const [phase, setPhase] = useState<Phase>('idle')
   const [shots, setShots] = useState<Shot[]>([])
@@ -64,6 +81,8 @@ export function ScanFlow({ cards, health, onSave, onUpdate, onOpen, onAll }: Pro
   const [card, setCard] = useState<SavedCard>()
   const [flipped, setFlipped] = useState(false)
   const [error, setError] = useState('')
+  const [errorFrom, setErrorFrom] = useState<'scan' | 'photo'>('scan') // a failed scan can be retried with the same photos
+  const [waking, setWaking] = useState(false) // waiting for the API to come up before identifying
   const [notice, setNotice] = useState('')
   const [answer, setAnswer] = useState('')
   const [replying, setReplying] = useState(false)
@@ -82,6 +101,13 @@ export function ScanFlow({ cards, health, onSave, onUpdate, onOpen, onAll }: Pro
     return () => clearTimeout(t)
   }, [busy])
 
+  // The scan's 刘看山 animations are fetched once photos are picked, not on first load (review 2026-11-24 A09).
+  useEffect(() => {
+    if (phase !== 'staging' || prefetched.current) return
+    prefetched.current = true
+    for (const m of ['sway', 'computer']) new Image().src = `${KANSHAN}${m}.webp`
+  }, [phase])
+
   function resetScan() {
     setIdent(undefined)
     setTitles([])
@@ -91,6 +117,8 @@ export function ScanFlow({ cards, health, onSave, onUpdate, onOpen, onAll }: Pro
     setCard(undefined)
     setFlipped(false)
     setError('')
+    setErrorFrom('scan')
+    setWaking(false)
     setNotice('')
     setAnswer('')
     setReplyFailed(false)
@@ -120,6 +148,7 @@ export function ScanFlow({ cards, health, onSave, onUpdate, onOpen, onAll }: Pro
     } catch {
       if (mine !== selection.current) return
       setError('这张图片读不出来，换一张试试')
+      setErrorFrom('photo')
       setPhase('error')
     } finally {
       if (mine === selection.current) setProcessing(false)
@@ -127,7 +156,7 @@ export function ScanFlow({ cards, health, onSave, onUpdate, onOpen, onAll }: Pro
   }
 
   function stageMock() {
-    const p = placeholderPhoto(mockHint || health?.mockObjects[0] || '保温杯')
+    const p = placeholderPhoto(mockHint || health?.mockObjects?.[0] || '保温杯')
     resetScan()
     setNote('')
     setShots([{ big: p, thumb: p }])
@@ -143,7 +172,7 @@ export function ScanFlow({ cards, health, onSave, onUpdate, onOpen, onAll }: Pro
     await sleep(1100)
     if (ctx.current !== c) return // the user has moved on to new photos: this result is dropped, not saved
     const draft: Omit<SavedCard, 'no'> = {
-      id: crypto.randomUUID(),
+      id: uid(),
       createdAt: Date.now(),
       scanId: c.scanId,
       label,
@@ -173,22 +202,35 @@ export function ScanFlow({ cards, health, onSave, onUpdate, onOpen, onAll }: Pro
     const line = note.trim()
     try {
       setPhase('looking')
-      const hint = mockHint || health?.mockObjects[0] || '保温杯'
-      const id = await api.identify(
-        shots.map((s) => s.big),
-        mock ? hint : undefined,
-        line,
-      )
+      // a cold instance takes a while to answer: wait for it here, with the photos already in hand
+      const t = setTimeout(() => setWaking(true), WAKING_MS)
+      const h = await ready().finally(() => clearTimeout(t))
+      setWaking(false)
+      if (!h) throw new ApiError('看山那边暂时连不上。照片还在，等一会儿再试一次', 'unreachable')
+      const memo = identMemo.current
+      let id: IdentifyResult
+      if (memo && memo.shots === shots && memo.note === line) id = memo.id
+      else {
+        const hint = mockHint || h.mockObjects[0] || '保温杯'
+        id = await api.identify(
+          shots.map((s) => s.big),
+          h.llm === 'mock' ? hint : undefined,
+          line,
+        )
+        // only a usable identification is worth keeping; a refusal or "unclear" should be asked again
+        identMemo.current = id.kind === 'object' ? { shots, note: line, id } : null
+      }
       setIdent(id)
       if (id.kind !== 'object') return setPhase('refused')
 
       setPhase('named')
       // search while the user reads 刘看山's first line
       const searching = api.candidates(id.queryNames, seenFrom(cards))
+      searching.catch(() => {}) // a failure during the pause is handled at the await below, not reported as unhandled
       await sleep(1400)
       setPhase('searching')
       const { candidates } = await searching
-      const c: ScanCtx = { scanId: crypto.randomUUID(), ident: id, note: line, pool: [...candidates], used: new Set(), authors: new Set() }
+      const c: ScanCtx = { scanId: uid(), ident: id, note: line, pool: [...candidates], used: new Set(), authors: new Set() }
       ctx.current = c
       setFound(candidates.length)
       setTitles(titlesOf(candidates))
@@ -210,7 +252,9 @@ export function ScanFlow({ cards, health, onSave, onUpdate, onOpen, onAll }: Pro
       setPick(result)
       setPhase('done')
     } catch (e) {
+      setWaking(false)
       setError(e instanceof ApiError ? e.message : '出了点问题，再试一次')
+      setErrorFrom('scan')
       setPhase('error')
     }
   }
@@ -294,9 +338,10 @@ export function ScanFlow({ cards, health, onSave, onUpdate, onOpen, onAll }: Pro
   let mood: Mood = 'hello'
   let say = '拍一样身边的东西，或者传张游戏、听歌的截图。我去知乎找找，有谁也记得它。'
   if (phase === 'staging') [mood, say] = ['hello', shots.length < MAX_SHOTS ? '第一张是主角。还可以再加两张，或者跟我说说它。' : '看清楚了。有什么想跟我说的吗？']
-  if (phase === 'looking') [mood, say] = ['sway', shots.length > 1 ? `让我看看这 ${shots.length} 张……` : '让我看看……']
+  if (phase === 'looking')
+    [mood, say] = ['sway', waking ? '看山正在准备，照片已经放好了……' : slow ? '这张有点难认，再仔细看看……' : shots.length > 1 ? `让我看看这 ${shots.length} 张……` : '让我看看……']
   if (phase === 'named') [mood, say] = ['hello', ident?.remark || `是${label}。`]
-  if (phase === 'searching') [mood, say] = ['computer', `去知乎问问，谁记得${label}……`]
+  if (phase === 'searching') [mood, say] = ['computer', slow ? '知乎那边有点慢，再等等……' : `去知乎问问，谁记得${label}……`]
   if (phase === 'picking')
     [mood, say] = ['computer', chosenTitle ? '找到了。' : retrying ? '这些都不太合适，换个说法再找找……' : slow ? '还在翻，别急。好故事有时候藏得深。' : found ? `翻到 ${found} 段，一段段看……` : '再找找……']
   if (phase === 'reveal') [mood, say] = ['hello', flipped ? (pick?.note ?? '') : '找到一个人。翻开看看？']
@@ -311,6 +356,8 @@ export function ScanFlow({ cards, health, onSave, onUpdate, onOpen, onAll }: Pro
   }
 
   const showCard = !!card && (phase === 'reveal' || phase === 'done')
+  // a scan that failed (network, cold start, busy) can go again with the same photos and line (review 2026-11-24 B11)
+  const canRetry = phase === 'error' && errorFrom === 'scan' && shots.length > 0
 
   return (
     <section className="scan" data-phase={phase}>
@@ -339,6 +386,7 @@ export function ScanFlow({ cards, health, onSave, onUpdate, onOpen, onAll }: Pro
         <CardReveal
           card={card}
           flipped={flipped}
+          unsaved={unsaved.has(card.id)}
           onFlip={() => {
             setFlipped(true)
             setTimeout(() => setPhase((p) => (p === 'reveal' ? 'done' : p)), 900)
@@ -351,6 +399,8 @@ export function ScanFlow({ cards, health, onSave, onUpdate, onOpen, onAll }: Pro
           {label && phase !== 'looking' ? <span className="preview-label">{label}</span> : null}
         </div>
       ) : null}
+
+      {showCard && flipped && unsaved.has(card.id) ? <UnsavedNote onFlush={onFlush} /> : null}
 
       {phase === 'picking' ? <Peek titles={titles} chosen={chosenTitle} /> : null}
 
@@ -376,9 +426,19 @@ export function ScanFlow({ cards, health, onSave, onUpdate, onOpen, onAll }: Pro
               再找一个人讲{label}
             </button>
           ) : null}
-          <button className="btn primary big" disabled={processing} onClick={() => cameraRef.current?.click()}>
+          {canRetry ? (
+            <>
+              <button className="btn primary big" disabled={processing} onClick={() => void run()}>
+                用这些照片再试一次
+              </button>
+              <button className="btn soft" disabled={processing} onClick={() => setPhase('staging')}>
+                回到准备页
+              </button>
+            </>
+          ) : null}
+          <button className={`btn ${canRetry ? 'outline' : 'primary big'}`} disabled={processing} onClick={() => cameraRef.current?.click()}>
             <Icon name="camera" />
-            {processing ? '在收照片……' : phase === 'idle' ? '拍一样东西' : '再拍一样'}
+            {processing ? '在收照片……' : phase === 'idle' ? '拍一样东西' : canRetry ? '换一张拍' : '再拍一样'}
           </button>
           <button className="btn outline" disabled={processing} onClick={() => albumRef.current?.click()}>
             <Icon name="picture" />
@@ -394,7 +454,7 @@ export function ScanFlow({ cards, health, onSave, onUpdate, onOpen, onAll }: Pro
           <span>离线模式 · 模拟识别为</span>
           <select value={mockHint} onChange={(e) => setMockHint(e.target.value)}>
             <option value="">（随机）</option>
-            {health?.mockObjects.map((o) => (
+            {health?.mockObjects?.map((o) => (
               <option key={o}>{o}</option>
             ))}
           </select>

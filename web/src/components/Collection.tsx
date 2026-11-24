@@ -24,7 +24,7 @@ export function Collection({ cards, onOpen }: { cards: SavedCard[]; onOpen: (id:
         已收集 <b>{thingsCount(cards)}</b> 件东西，<b>{cards.length}</b> 个陌生人的故事
         {gold ? (
           <>
-            ，其中 <b className="gold">{gold}</b> 段是你第一个发现的
+            ，其中 <b className="gold">{gold}</b> 段在你之前还没人点过赞
           </>
         ) : null}
       </p>

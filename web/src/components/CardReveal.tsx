@@ -7,7 +7,7 @@ const AUTO_FLIP_MS = 3200
 const SEAL_LANDS_MS = 950 // the 已收录 stamp hits the paper (styles.css: .landing .seal)
 
 /** The letter arrives sealed (its glow already tells the rarity, like a pack opening); a tap, or a short wait, opens it. */
-export function CardReveal({ card, flipped, onFlip }: { card: SavedCard; flipped: boolean; onFlip: () => void }) {
+export function CardReveal({ card, flipped, unsaved, onFlip }: { card: SavedCard; flipped: boolean; unsaved?: boolean; onFlip: () => void }) {
   const r = rarity(card.story.votes)
   useEffect(() => {
     if (flipped) {
@@ -29,7 +29,7 @@ export function CardReveal({ card, flipped, onFlip }: { card: SavedCard; flipped
     >
       <div className="reveal-inner">
         <div className="reveal-front" aria-hidden={!flipped}>
-          <StoryCard no={card.no} date={card.createdAt} label={card.label} photo={card.photo} photos={card.photos} story={card.story} stamp={flipped} />
+          <StoryCard no={card.no} date={card.createdAt} label={card.label} photo={card.photo} photos={card.photos} story={card.story} stamp={flipped} unsaved={unsaved} />
         </div>
         <div className="reveal-back" aria-hidden={flipped}>
           <Sprig className="env-sprig" />

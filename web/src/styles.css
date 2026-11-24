@@ -513,6 +513,15 @@ svg {
   line-height: 1.8;
   white-space: pre-wrap;
 }
+.excerpt.excerpt-cut {
+  margin-bottom: 4px;
+}
+.excerpt-more {
+  margin: 0 0 12px 24px;
+  font-size: 12.5px;
+  color: var(--card-muted);
+  letter-spacing: 1px;
+}
 .excerpt::before {
   content: '\201C';
   position: absolute;
@@ -1693,4 +1702,33 @@ svg {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+/* 暂存: IndexedDB has not taken this card yet (review 2026-11-24 B03) — a pencilled mark, not the post office's stamp */
+.seal.seal-unsaved {
+  border-style: dashed;
+  box-shadow: none;
+  color: var(--card-muted);
+  border-color: var(--card-muted);
+  opacity: 0.9;
+}
+.unsaved-note {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.unsaved-note p {
+  flex: 1;
+  margin: 0;
+}
+.unsaved-note .btn {
+  flex: none;
+  color: var(--accent);
 }

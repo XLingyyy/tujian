@@ -62,9 +62,10 @@ export const thingsCount = (cards: SavedCard[]) => new Set(cards.map((c) => c.sc
 export type Tier = 'gold' | 'blue' | 'green' | 'plain'
 
 /** Fewer upvotes = the rarer find. On 229 real cards (2026-11-18): 鲜为人知 54%, 未被发现 22%, 小有回响 18%,
- *  广为流传 7%. 未被发现 is the gold one: the user is the first to come across that story. */
+ *  广为流传 7%. 未被发现 is the gold one. Votes are a snapshot from search time (cached up to 6 h), so the copy only
+ *  says nobody had upvoted it before the user, never that the user is the first to see it (review 2026-11-24 A13). */
 export function rarity(votes: number): { tier: string; key: Tier; line: string } {
-  if (votes <= 0) return { tier: '未被发现', key: 'gold', line: '还没有人为这段故事点过赞。你是第一个发现它的人' }
+  if (votes <= 0) return { tier: '未被发现', key: 'gold', line: '在你之前，还没有人为它点过赞' }
   if (votes < 10) return { tier: '鲜为人知', key: 'plain', line: `在你之前，只有 ${votes} 个人点过赞` }
   if (votes < 100) return { tier: '小有回响', key: 'green', line: `${votes} 个人为它点过赞` }
   return { tier: '广为流传', key: 'blue', line: `已有 ${votes} 人点过赞` }

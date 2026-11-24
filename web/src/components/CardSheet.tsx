@@ -1,13 +1,22 @@
 import { useEffect, useRef } from 'react'
 import type { SavedCard } from '../store.ts'
 import { Icon } from './Art.tsx'
-import { StoryCard } from './StoryCard.tsx'
+import { StoryCard, UnsavedNote } from './StoryCard.tsx'
 
 /**
  * One card, full size, with what was said around it. Swipe sideways (or the arrows, or ←/→) for the next card
  * in the album's order (newest first); 收起 / Esc closes.
  */
-export function CardSheet({ cards, id, onNav, onClose }: { cards: SavedCard[]; id: string; onNav: (id: string) => void; onClose: () => void }) {
+interface Props {
+  cards: SavedCard[]
+  id: string
+  unsaved: Set<string>
+  onFlush: () => Promise<boolean>
+  onNav: (id: string) => void
+  onClose: () => void
+}
+
+export function CardSheet({ cards, id, unsaved, onFlush, onNav, onClose }: Props) {
   const list = [...cards].reverse()
   const i = list.findIndex((c) => c.id === id)
   const card = list[i]
@@ -25,14 +34,21 @@ export function CardSheet({ cards, id, onNav, onClose }: { cards: SavedCard[]; i
   }, [])
   useEffect(() => {
     scroller.current?.scrollTo({ top: 0 })
+  }, [id])
+  // The neighbours change when a scan in the background adds a card while this one is open (review 2026-11-24 B16):
+  // the key handler reads them from a ref instead of the render it was registered in.
+  const keys = useRef({ prev, next, onNav, onClose })
+  keys.current = { prev, next, onNav, onClose }
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
-      if (e.key === 'ArrowLeft' && prev) onNav(prev.id)
-      if (e.key === 'ArrowRight' && next) onNav(next.id)
+      const k = keys.current
+      if (e.key === 'Escape') k.onClose()
+      if (e.key === 'ArrowLeft' && k.prev) k.onNav(k.prev.id)
+      if (e.key === 'ArrowRight' && k.next) k.onNav(k.next.id)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [id]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [])
 
   if (!card) return null
   const talked = card.talk?.some((t) => t.by === 'user')
@@ -72,7 +88,16 @@ export function CardSheet({ cards, id, onNav, onClose }: { cards: SavedCard[]; i
         }}
       >
         <div className="sheet-inner" key={card.id}>
-          <StoryCard no={card.no} date={card.createdAt} label={card.label} photo={card.photo} photos={card.photos} story={card.story} />
+          <StoryCard
+            no={card.no}
+            date={card.createdAt}
+            label={card.label}
+            photo={card.photo}
+            photos={card.photos}
+            story={card.story}
+            unsaved={unsaved.has(card.id)}
+          />
+          {unsaved.has(card.id) ? <UnsavedNote onFlush={onFlush} /> : null}
           <div className="backside">
             {card.remark ? (
               <section>

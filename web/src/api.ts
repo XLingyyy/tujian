@@ -4,6 +4,7 @@ export class ApiError extends Error {
   constructor(
     message: string,
     public code?: string,
+    public status?: number,
   ) {
     super(message)
   }
@@ -12,6 +13,11 @@ export class ApiError extends Error {
 // Empty = same origin (dev via Vite proxy, or the page served by the API server itself).
 // The AiWorks build sets VITE_API_BASE to the CloudBase API (scripts/pack-aiworks.mjs).
 const API_BASE = (import.meta.env.VITE_API_BASE ?? '').replace(/\/$/, '')
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+/** The CloudBase gateway answers 502/503/504 with an HTML page when the instance is not up (cold start). */
+const GATEWAY = new Set([502, 503, 504])
 
 async function post<T>(path: string, body: unknown, timeoutMs = 45_000): Promise<T> {
   const ctrl = new AbortController()
@@ -24,25 +30,76 @@ async function post<T>(path: string, body: unknown, timeoutMs = 45_000): Promise
       signal: ctrl.signal,
     })
     const json = (await res.json().catch(() => null)) as ApiResponse<T> | null
-    if (!json) throw new ApiError('网络不太好，再试一次')
-    if (!json.ok) throw new ApiError(json.error, json.code)
+    if (!json || typeof json !== 'object') {
+      if (GATEWAY.has(res.status)) {
+        lastHealth = null // the server is not there: the next scan wakes it up first
+        throw new ApiError('看山那边还没准备好，照片还在，等一下再试一次', 'gateway', res.status)
+      }
+      throw new ApiError('网络不太好，再试一次', undefined, res.status)
+    }
+    if (!json.ok) throw new ApiError(json.error || '出了点问题，再试一次', json.code, res.status)
     return json
   } catch (e) {
     if (e instanceof ApiError) throw e
-    throw new ApiError(ctrl.signal.aborted ? '等太久了，再试一次' : '网络不太好，再试一次')
+    throw new ApiError(ctrl.signal.aborted ? '等太久了，再试一次' : '网络不太好，再试一次', ctrl.signal.aborted ? 'timeout' : 'network')
   } finally {
     clearTimeout(timer)
   }
 }
 
-export const api = {
-  health: async (): Promise<Health | null> => {
-    try {
-      return (await (await fetch(API_BASE + '/api/health')).json()) as Health
-    } catch {
-      return null
+const isHealth = (x: unknown): x is Health =>
+  !!x && typeof x === 'object' && ((x as Health).llm === 'live' || (x as Health).llm === 'mock') && ((x as Health).zhihu === 'live' || (x as Health).zhihu === 'mock')
+
+/** One GET /api/health. A rate-limit or other error JSON is not a Health (review 2026-11-24 B04). */
+async function probe(timeoutMs: number): Promise<Health | null> {
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs)
+  try {
+    const res = await fetch(API_BASE + '/api/health', { signal: ctrl.signal, cache: 'no-store' })
+    if (!res.ok) return null
+    const json: unknown = await res.json().catch(() => null)
+    return isHealth(json) ? { ...json, mockObjects: Array.isArray(json.mockObjects) ? json.mockObjects : [] } : null
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** A good answer this recent means the instance is up: a scan starts right away. */
+const FRESH_MS = 2 * 60_000
+/** Waking a cold instance took ~30 s once (2026-11-24); give up a little after that. */
+const WAKE_BUDGET_MS = 45_000
+let lastHealth: { at: number; health: Health } | null = null
+let waking: Promise<Health | null> | null = null
+
+/**
+ * Make sure the API is up: probe /api/health, retrying with backoff (1, 2, 4, 8 s + jitter) for up to ~45 s.
+ * Callers share one attempt in flight. Resolves null when the server stayed unreachable.
+ */
+export function ready(): Promise<Health | null> {
+  if (lastHealth && Date.now() - lastHealth.at < FRESH_MS) return Promise.resolve(lastHealth.health)
+  if (waking) return waking
+  waking = (async () => {
+    const start = Date.now()
+    let wait = 1000
+    for (;;) {
+      const h = await probe(10_000)
+      if (h) {
+        lastHealth = { at: Date.now(), health: h }
+        return h
+      }
+      if (Date.now() - start + wait > WAKE_BUDGET_MS) return null
+      await sleep(wait + Math.random() * 300)
+      wait = Math.min(wait * 2, 8000)
     }
-  },
+  })().finally(() => {
+    waking = null
+  })
+  return waking
+}
+
+export const api = {
   /** images[0] is the main shot; the rest are more of the same scene. `note`: the user's optional line. */
   identify: (images: string[], hint?: string, note = '') =>
     post<IdentifyResult>('/api/identify', { image: images[0], images: images.slice(1), hint, note }),
