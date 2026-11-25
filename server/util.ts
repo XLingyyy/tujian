@@ -139,6 +139,9 @@ export async function fetchJson<T>(url: string, init: RequestInit, time: Request
   } catch (e) {
     timer.signal.throwIfAborted()
     if (e instanceof ApiError) throw e
+    // why the upstream could not be reached (DNS, TLS, reset…): host and error codes only, never the request
+    const err = e as { name?: string; message?: string; cause?: { code?: string; message?: string } }
+    console.warn(`[fetch] ${new URL(url).host} ${err?.name ?? ''} ${err?.cause?.code ?? ''} ${(err?.cause?.message ?? err?.message ?? '').slice(0, 120)}`)
     throw new ApiError('upstream_invalid')
   } finally {
     timer.dispose()

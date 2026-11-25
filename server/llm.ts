@@ -67,7 +67,12 @@ export async function chatJson<T>(
       }
       if (res.status === 429) throw upstreamRateLimit(res.headers)
       const content = data?.choices?.[0]?.message?.content
-      if (!res.ok || data?.error || typeof content !== 'string') throw new ApiError('upstream_invalid')
+      if (!res.ok || data?.error || typeof content !== 'string') {
+        // status and the provider's error only (no prompt, no key): enough to tell a block, a bad model id or an outage
+        const e = data?.error as { code?: unknown; type?: unknown; message?: unknown } | undefined
+        console.warn(`[llm] ${model} HTTP ${res.status} ${String(e?.code ?? '')} ${String(e?.type ?? '')} ${String(e?.message ?? (typeof content === 'string' ? '' : 'no content')).slice(0, 160)}`)
+        throw new ApiError('upstream_invalid')
+      }
       const u = data?.usage
       const ms = Date.now() - started
       console.log(`[llm] ${model} ${ms}ms queue=${started - enqueued}ms${typeof u?.cost === 'number' ? ` $${u.cost.toFixed(5)}` : ''}`)
