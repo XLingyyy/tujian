@@ -83,7 +83,7 @@ test('separate IPs and all model routes share budget, oversized or excess images
   clock(t)
   let calls = 0
   const hold = deferred<Response>()
-  t.mock.method(globalThis, 'fetch', () => ++calls === 1 ? hold.promise : Promise.resolve(modelResponse('{"reply":"好"}')))
+  t.mock.method(globalThis, 'fetch', () => ++calls === 1 ? hold.promise : Promise.resolve(modelResponse('{"reply":"好","ask":"","memoryNote":""}')))
   const image = 'data:image/jpeg;base64,YQ=='
   const identify = post('identify', { image, images: [image, image], note: '自己的杯子' }, 'a')
   await flush()
@@ -120,6 +120,30 @@ test('daily attempt limit resets at Beijing midnight and idle IP buckets expire'
   t.mock.timers.tick(500)
   limiter.take('new')
   assert.equal(limiter['hits'].has('gone'), false)
+})
+
+test('invalid reply structure and its retry use two attempts and the original route deadline', async t => {
+  clock(t)
+  let calls = 0
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    if (++calls === 1) {
+      t.mock.timers.tick(15000)
+      return modelResponse('{}')
+    }
+    return new Promise<Response>((_, reject) => init.signal!.addEventListener('abort', () => reject(init.signal!.reason)))
+  })
+  const { config } = await import('./config.ts')
+  const deadline = config.modelDeadlineMs
+  config.modelDeadlineMs = 25000
+  try {
+    const pending = post('reply', { answer: '五年' }, 'reply-deadline')
+    await flush()
+    assert.equal(calls, 2)
+    t.mock.timers.tick(10000)
+    assert.equal((await (await pending).json()).code, 'upstream_timeout')
+    await assertCode(chat(), 'rate_limited')
+    assert.equal(calls, 2)
+  } finally { config.modelDeadlineMs = deadline }
 })
 
 test('shared search, cache hits and a 30001 retry consume precisely two attempts', async t => {

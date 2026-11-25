@@ -1,5 +1,5 @@
 import { config } from './config.ts'
-import { ApiError } from './errors.ts'
+import { ApiError, upstreamRateLimit } from './errors.ts'
 import { AttemptBudget } from './limits.ts'
 import { fetchJson, parseJsonObject, Semaphore, type RequestTime } from './util.ts'
 
@@ -65,6 +65,7 @@ export async function chatJson<T>(
       if (res.status === 402 || Number(code) === 402 || code === 'insufficient_quota' || data?.error?.type === 'insufficient_quota') {
         throw new ApiError('budget_exhausted')
       }
+      if (res.status === 429) throw upstreamRateLimit(res.headers)
       const content = data?.choices?.[0]?.message?.content
       if (!res.ok || data?.error || typeof content !== 'string') throw new ApiError('upstream_invalid')
       const u = data?.usage

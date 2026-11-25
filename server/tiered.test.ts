@@ -258,8 +258,16 @@ test('exact first, one separate expansion, same URL may qualify at the new layer
   const noExpansion = await evaluateScan(photo('冷门游戏'))
   assert.equal(noExpansion.batches.length, 1)
   assert.equal(noExpansion.result?.story, null)
+  assert.equal(noExpansion.stop, 'complete')
+  const collected = await evaluateScan(photo('收藏过的杯子', { kind: 'category', name: '杯具' }), [origin.url.split('?')[0]])
+  assert.deepEqual(collected.batches.map(b => b.count), [0, 0])
+  assert.equal(collected.stop, 'complete')
   partial = true
   const incomplete = await evaluateScan(photo('部分成功', { kind: 'category', name: '咖啡' }))
   assert.equal(incomplete.stop, 'partial')
   assert.equal(incomplete.batches.length, 1)
+  selected = true
+  const partialHit = await evaluateScan(photo('部分成功也出卡'))
+  assert.equal(partialHit.result?.story?.url, origin.url)
+  assert.equal(partialHit.batches[0].partial, true)
 })

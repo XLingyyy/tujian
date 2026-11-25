@@ -188,7 +188,14 @@ ${question}${similar ? `\n截图原歌是《${name}》，故事讲相似歌《${
 export const MAX_USER_TURNS = 3
 
 // After-card chat. `turns` starts with 刘看山's question and ends with the user's latest line.
-export const replyMessages = (label: string, excerpt: string, turns: ChatTurn[], memory: MemoryItem[], userNote = '') => {
+export const replyMessages = (label: string, excerpt: string, turns: ChatTurn[], memory: MemoryItem[], userNote = '', match?: StoryMatch) => {
+  const topic = match?.topic ?? label
+  const relation = {
+    exact: '这段经历和照片的主体相同。',
+    category: `「${topic}」是「${label}」所属的大类。`,
+    prototype: `「${topic}」是照片中「${label}」的原型。`,
+    similar: `「${topic}」是与原歌「${label}」相似的另一首歌。`,
+  }[match?.kind ?? 'exact']
   const userTurns = turns.filter((t) => t.by === 'user').length
   const last = userTurns >= MAX_USER_TURNS
   // consecutive 刘看山 lines (a reply, then a follow-up question) are one assistant message
@@ -203,7 +210,9 @@ export const replyMessages = (label: string, excerpt: string, turns: ChatTurn[],
     {
       role: 'system' as const,
       content: `${VOICE}
-刚才你给用户看了一段知乎上陌生人关于${label}的经历："${excerpt}"${userNote ? `\n用户上传照片时写过一句："${userNote}"` : ''}
+用户拍的是「${label}」。引用的经历讲的是「${topic}」。${relation}
+知乎上陌生人的原话："${excerpt}"
+只根据用户自己说过的话回应和记录用户事实。不要把引用中的经历或匹配关系当作用户的经历。${userNote ? `\n用户上传照片时写过一句："${userNote}"` : ''}
 然后你问了用户一个问题，下面是你们接着聊的记录，最后一句是用户刚说的。请：
 - reply：回应用户刚说的话，1-2 句，不超过 40 字。接住 TA 说的具体内容，不给建议，不说教，不夸张。TA 说的事有点伤感（人不在了、分开了、遗憾）时，轻轻接住，不开玩笑。
 - ask：${

@@ -13,6 +13,19 @@ function post(path: string, body: unknown, ip = path) {
   return app.request('/api/' + path, { method: 'POST', headers: { 'X-Real-IP': ip }, body: JSON.stringify(body) })
 }
 const image = 'data:image/jpeg;base64,YQ=='
+test('AiWorks build accepts a plain HTTPS origin and preserves a custom port', async () => {
+  const { apiOrigin } = await import(new URL('../scripts/aiworks-api.mjs', import.meta.url).href)
+  assert.equal(apiOrigin(), 'https://tujian-349660-7-1534928479.sh.run.tcloudbase.com')
+  for (const origin of ['https://example.test', 'https://[::1]:8443']) {
+    assert.equal(apiOrigin(origin), origin)
+    assert.equal(apiOrigin(origin + '/'), origin)
+    assert.equal(new URL(apiOrigin(origin) + '/api/health').pathname, '/api/health')
+  }
+  for (const value of ['', 'https://', 'http://example.test', 'https://not a domain', 'https://user:pass@example.test',
+    ...['/api', '?draft=1', '#preview', '?', '#'].map(s => 'https://example.test' + s)]) {
+    assert.throws(() => apiOrigin(value), /HTTPS/)
+  }
+})
 test('offline old four POSTs, both chat formats and naked health even at full venue IP limit', async () => {
   const health = await (await app.request('/api/health')).json()
   assert.deepEqual(Object.keys(health).sort(), ['llm', 'mockObjects', 'models', 'zhihu'])
@@ -117,7 +130,7 @@ test('old live scan and reply work end to end with synthetic upstreams and prese
     const output = [
       { kind: 'object', queryNames: ['杯子'] },
       { verdicts: [{ id: 'c1', type: 'E', usable: true }], chosen: 'c1', excerpt: candidate.text, note: '杯子还在。', question: '用了多久？' },
-      { reply: '记下了。', memoryNote: '杯子用了五年' },
+      { reply: '记下了。', ask: '', memoryNote: '杯子用了五年' },
     ][modelCalls++]
     return Response.json({ choices: [{ message: { content: JSON.stringify(output) } }] })
   })

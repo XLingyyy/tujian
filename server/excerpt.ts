@@ -101,14 +101,23 @@ export function trimExcerpt(excerpt: Excerpt, max = 160, min = 40): Excerpt {
 export function fallbackExcerpt(original: string, names: string[], max = 120): Excerpt {
   const text = original.trim()
   let hit = -1
+  let nameLength = 0
   for (const n of names) {
+    if (!n || n.length > max) continue
     const i = text.indexOf(n)
-    if (i >= 0 && (hit < 0 || i < hit)) hit = i
+    if (i >= 0 && (hit < 0 || i < hit || (i === hit && n.length > nameLength))) {
+      hit = i
+      nameLength = n.length
+    }
   }
   if (hit < 0) hit = 0
   let start = hit
   while (start > 0 && !SENTENCE_END.test(text[start - 1])) start--
-  let end = hit
+  if (hit + nameLength > start + max) {
+    start = hit - Math.floor((max - nameLength) / 2)
+    if (/[\uDC00-\uDFFF]/.test(text[start]) && start < hit) start++
+  }
+  let end = hit + nameLength
   while (end < text.length && end - start < max) {
     if (SENTENCE_END.test(text[end]) && end - start >= 30) {
       end++

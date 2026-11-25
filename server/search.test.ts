@@ -8,6 +8,61 @@ const { findCandidates } = await import('./pipeline.ts')
 const { searchZhihu } = await import('./zhihu.ts')
 const response = (items: unknown[] = []) => Response.json({ Code: 0, Data: { Items: items } })
 const item = (n: number) => ({ Url: sample(n).url, ContentText: sample(n).text, ContentType: 'Answer' })
+
+test('continuation through the route delivers 16 + 16 + 8 unique candidates then completes', async t => {
+  const { app } = await import('./app.ts')
+  let calls = 0
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    const q = new URL(url).searchParams.get('Query')!
+    const base = (q.includes('续查乙') ? 20 : 0) + (q.startsWith('关于') ? 0 : 10)
+    calls++
+    return response(Array.from({ length: 10 }, (_, i) => item(base + i)))
+  })
+  let names = ['续查甲', '续查乙']
+  const exclude: string[] = []
+  for (const [count, pending] of [[16, ['续查甲', '续查乙']], [16, ['续查乙']], [8, []]] as const) {
+    const r = await app.request('/api/candidates', { method: 'POST', body: JSON.stringify({ names, exclude, matchMode: 'tiered-v1' }) })
+    const data = await r.json()
+    assert.equal(r.status, 200)
+    assert.equal(data.candidates.length, count)
+    for (const { id } of data.candidates) {
+      assert.ok(!exclude.includes(id))
+      exclude.push(id)
+    }
+    assert.deepEqual(data.searchMeta.continueNames, pending)
+    names = data.searchMeta.continueNames
+  }
+  assert.equal(calls, 4)
+})
+
+test('one 429 retains candidates; replay retries only failed queries and tracks an untried second name', async t => {
+  const calls: string[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    const q = new URL(url).searchParams.get('Query')!
+    calls.push(q)
+    if (q === '恢复甲 经历 记忆' && calls.filter(x => x === q).length === 1) return new Response('busy', { status: 429 })
+    if (q.includes('恢复乙')) return response([])
+    const base = q.startsWith('关于') ? 0 : 10
+    return response(Array.from({ length: 10 }, (_, i) => item(base + i)))
+  })
+  const names = ['恢复甲', '恢复乙']
+  const first = await findCandidates(names, [], undefined, 'tiered-v1')
+  assert.equal(first.candidates.length, 10)
+  assert.equal(first.partial, true)
+  assert.deepEqual(first.continueNames, names)
+  const seen = first.candidates.map(c => c.id)
+  const second = await findCandidates(first.continueNames, seen, undefined, 'tiered-v1')
+  assert.equal(second.partial, false)
+  assert.deepEqual(second.attemptedNames, ['恢复甲'])
+  assert.deepEqual(second.continueNames, ['恢复乙'])
+  assert.equal(second.candidates.length, 10)
+  assert.ok(second.candidates.every(c => !seen.includes(c.id)))
+  const last = await findCandidates(second.continueNames, [...seen, ...second.candidates.map(c => c.id)], undefined, 'tiered-v1')
+  assert.equal(last.partial, false)
+  assert.deepEqual(last.continueNames, [])
+  assert.equal(calls.length, 5)
+  assert.equal(calls.filter(q => q === '关于恢复甲 你有什么难忘的事').length, 1)
+})
 test('cache weight includes serialized metadata and UTF-8 query, preserves LRU, replacement and TTL', t => {
   t.mock.timers.enable({ apis: ['Date'] })
   const value = [{ author: '很长的作者名', text: '短' }]

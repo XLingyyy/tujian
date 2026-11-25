@@ -5,10 +5,9 @@ import { execSync } from 'node:child_process'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { checkAndReport } from './leak-check.mjs'
+import { apiOrigin } from './aiworks-api.mjs'
 
-const DEFAULT_API = 'https://tujian-349660-7-1534928479.sh.run.tcloudbase.com' // CloudBase 云托管服务 tujian
-const api = (process.argv.find((a) => a.startsWith('--api='))?.slice(6) || process.env.API_BASE || DEFAULT_API).replace(/\/$/, '')
-if (!/^https:\/\/[^/]+$/.test(api)) throw new Error(`API 地址必须是 https://域名，收到：${api}`)
+const api = apiOrigin(process.argv.find(a => a.startsWith('--api='))?.slice(6) || process.env.API_BASE || undefined)
 
 const root = resolve(import.meta.dirname, '..')
 const out = join(root, 'deploy', 'aiworks')

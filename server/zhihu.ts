@@ -1,7 +1,7 @@
 import type { Candidate } from '../shared/types.ts'
 import { hasCandidateFields, prepareCandidate } from './candidate.ts'
 import { config } from './config.ts'
-import { ApiError } from './errors.ts'
+import { ApiError, upstreamRateLimit } from './errors.ts'
 import { AttemptBudget } from './limits.ts'
 import { Semaphore, TtlCache, cleanText, fetchJson, remaining, timedSignal, untilAbort, type RequestTime } from './util.ts'
 
@@ -68,6 +68,7 @@ async function callOnce(query: string, time: RequestTime): Promise<Candidate[]> 
     time, config.searchAttemptMs, () => attempts.take(),
   )
   if (body?.Code === 30001) throw new ZhihuError('知乎搜索繁忙', 30001)
+  if (res.status === 429) throw upstreamRateLimit(res.headers)
   if (!res.ok || body?.Code !== 0 || !Array.isArray(body.Data?.Items)) throw new ApiError('upstream_invalid')
   try {
     const items = body.Data.Items.map(normalize).filter(hasCandidateFields)

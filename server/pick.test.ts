@@ -11,6 +11,43 @@ const { app } = await import('./app.ts')
 const verdict = { id: 'c1', usable: true, type: 'E' }
 const source = sample()
 const valid = { chosen: 'c1', verdicts: [verdict], excerpt: source.text, note: '杯盖还留着。', question: '什么时候买的？' }
+test('fallback window keeps the complete name and both ends on code-point boundaries', async t => {
+  for (const at of [20, 119, 120, 159, 300]) {
+    for (const name of ['保温杯', '杯😀', '十'.repeat(59) + '。']) {
+      const text = '前'.repeat(at) + name + '后'.repeat(140)
+      const e = fallbackExcerpt(text, ['', name.slice(0, 1), name])
+      assert.ok(text.includes(e.text) && e.text.includes(name))
+      assert.ok(e.text.length <= 120)
+    }
+  }
+  const emoji = '前'.repeat(100) + '😀' + '前'.repeat(57) + '保温杯' + '后'.repeat(200)
+  const e = fallbackExcerpt(emoji, ['保温杯'])
+  assert.ok(!/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/.test(e.text))
+  assert.ok(e.text.includes('保温杯'))
+  assert.equal(fallbackExcerpt(emoji, ['无命中']).text, emoji.slice(0, 120))
+  assert.equal(fallbackExcerpt('上一句。\n这次带了保温杯。', ['保温杯']).text, '这次带了保温杯。')
+  const quote = '那天我们一直走到山脚才坐下来一起吃午饭。'
+  t.mock.method(globalThis, 'fetch', async () => modelResponse(JSON.stringify({ ...valid, excerpt: quote })))
+  const card = await pick('保温杯', [], [{ ...source, text: '保温杯。' + '前'.repeat(300) + quote }])
+  assert.equal(card.story?.excerpt, quote)
+  assert.equal(card.story?.excerptSource, 'model')
+})
+
+test('song comparisons fold case and full-width characters while keeping the original excerpt', async t => {
+  const { mentionsSong } = await import('./pipeline.ts')
+  let excerpt = ''
+  t.mock.method(globalThis, 'fetch', async () => modelResponse(JSON.stringify({ ...valid, excerpt })))
+  for (const spelling of ['FADED', 'faded', 'Ｆａｄｅｄ', 'Faded']) {
+    excerpt = `那天第一次听《${spelling}》，我在学校门口等朋友。`
+    const r = await pick('Faded', ['甲的《Faded》'], [{ ...source, text: excerpt }], '', 'song')
+    assert.equal(r.story?.excerpt, excerpt)
+  }
+  for (const [title, text, expected] of [
+    ['重逢', '那天听的歌是重逢。', true], ['重逢', '我们终于重逢了。', false],
+    ['Faded', '我听《Faded Love》', false], ['Fade', '那次听 Faded。', false],
+    ['Faded', '我听 Fa ded。', false], ['Faded', '我听 Fa-ded。', false],
+  ] as const) assert.equal(mentionsSong({ ...source, text }, title), expected)
+})
 test('picker requires the exact complete set of IDs, field types and an explicit choice', async t => {
   let raw: unknown
   let calls = 0

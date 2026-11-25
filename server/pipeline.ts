@@ -103,13 +103,16 @@ const MAX_TO_JUDGE = 16
 export async function findCandidates(names: string[], exclude: string[], time: RequestTime = { deadline: Date.now() + config.searchDeadlineMs }, mode?: MatchMode) {
   const song = mode === 'tiered-v1' && names.length === 1 && parseSongName(names[0])
   if (song) names = [song.name, `《${song.title}》`]
+  const planned = [...new Set(names)].slice(0, 2)
+  const pending = new Set<string>()
   const seen = new Set(exclude)
+  const sourceName = new Map<string, string>()
   const out: Candidate[] = []
   const queries: string[] = []
   const failures: unknown[] = []
   let usedName = names[0] ?? ''
   const attemptedNames: string[] = []
-  for (const name of [...new Set(names)].slice(0, 2)) {
+  for (const name of planned) {
     try {
       remaining(time)
     } catch (e) {
@@ -128,6 +131,7 @@ export async function findCandidates(names: string[], exclude: string[], time: R
         if (result.status === 'fulfilled') batch.push(...result.value)
         else {
           failures.push(result.reason)
+          pending.add(name)
         }
       }
     } else {
@@ -137,6 +141,7 @@ export async function findCandidates(names: string[], exclude: string[], time: R
     for (const c of batch) {
       if (seen.has(c.id)) continue
       seen.add(c.id)
+      sourceName.set(c.id, name)
       out.push(c)
     }
     if (out.length >= ENOUGH) break
@@ -145,7 +150,10 @@ export async function findCandidates(names: string[], exclude: string[], time: R
   if (!out.length && failures.length) throw failures[0]
   // Round-5 labels: answers 72% usable / 3% fiction; articles 40% usable / 19% fiction. Answers first.
   const ordered = [...out.filter((c) => c.contentType === 'Answer'), ...out.filter((c) => c.contentType !== 'Answer')]
-  return { candidates: ordered.slice(0, MAX_TO_JUDGE), usedName, queries, attemptedNames, partial: failures.length > 0, hasUndelivered: ordered.length > MAX_TO_JUDGE }
+  for (const c of ordered.slice(MAX_TO_JUDGE)) pending.add(sourceName.get(c.id)!)
+  const continueNames = planned.filter(name => pending.has(name) || !attemptedNames.includes(name))
+  return { candidates: ordered.slice(0, MAX_TO_JUDGE), usedName, queries, attemptedNames, continueNames,
+    partial: failures.length > 0, hasUndelivered: ordered.length > MAX_TO_JUDGE }
 }
 
 // ---------- 3. pick ----------
@@ -183,9 +191,15 @@ function toStory(c: Candidate, excerpt: ReturnType<typeof trimExcerpt>, source: 
 
 /** Does this candidate talk about the song (not just use the words of its title)? */
 export function mentionsSong(c: Candidate, title: string) {
-  const s = `${c.title}\n${c.text}`
+  const s = `${c.title}\n${c.text}`.normalize('NFKC').toLowerCase()
+  title = title.normalize('NFKC').toLowerCase()
+  if (!title) return false
   if (s.includes(`《${title}》`)) return true
   for (let i = s.indexOf(title); i >= 0; i = s.indexOf(title, i + 1)) {
+    // A fragment of another marked title or Latin word does not name this song.
+    if (s.lastIndexOf('《', i) > s.lastIndexOf('》', i)) continue
+    if ((/^[a-z0-9]/.test(title) && /[a-z0-9]/.test(s.charAt(i - 1))) ||
+        (/[a-z0-9]$/.test(title) && /[a-z0-9]/.test(s.charAt(i + title.length)))) continue
     if (/歌|曲|唱|听/.test(s.slice(Math.max(0, i - 15), i + title.length + 15))) return true
   }
   return false
@@ -273,14 +287,17 @@ function mockPick(label: string, names: string[], candidates: Candidate[], match
 // ---------- 4. reply ----------
 
 /** `turns` starts with 刘看山's question and ends with the user's latest line (validated by the route). */
-export async function reply(label: string, excerpt: string, turns: ChatTurn[], memory: MemoryItem[], userNote = '', time?: RequestTime): Promise<ReplyResult> {
+export async function reply(label: string, excerpt: string, turns: ChatTurn[], memory: MemoryItem[], userNote = '', time?: RequestTime, match?: StoryMatch): Promise<ReplyResult> {
   const userTurns = turns.filter((t) => t.by === 'user').length
   if (!llmLive()) {
     const said = turns.filter((t) => t.by === 'user').map((t) => t.text).join('，')
     return { reply: '（模拟）记下了。', ask: userTurns < MAX_USER_TURNS ? `（模拟）后来呢？` : '', memoryNote: clip(said, 40) }
   }
-  const r = await chatJson<Partial<ReplyResult>>(config.textModel, replyMessages(label, excerpt, turns, memory, userNote), { maxTokens: 300, time })
+  const r = await chatJson<ReplyResult>(config.textModel, replyMessages(label, excerpt, turns, memory, userNote, match), {
+    maxTokens: 300, time,
+    validate: x => typeof x.reply === 'string' && !!x.reply.trim() && typeof x.ask === 'string' && typeof x.memoryNote === 'string',
+  })
   let ask = userTurns < MAX_USER_TURNS ? clip(r.ask, 40) : ''
   if (ask && !/[？?]$/.test(ask)) ask = '' // a follow-up must be a question; anything else would read as a second reply
-  return { reply: clip(r.reply, 100) || '记下了。', ask, memoryNote: clip(r.memoryNote, 40) }
+  return { reply: clip(r.reply, 100), ask, memoryNote: clip(r.memoryNote, 40) }
 }

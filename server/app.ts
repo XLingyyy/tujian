@@ -1,8 +1,8 @@
 import { serveStatic } from '@hono/node-server/serve-static'
+import type { HttpBindings } from '@hono/node-server'
 import { Hono, type Context } from 'hono'
-import { bodyLimit } from 'hono/body-limit'
 import { cors } from 'hono/cors'
-import type { CandidateResult, ChatTurn, Health, Media, MemoryItem, StoryMatch } from '../shared/types.ts'
+import type { CandidateResult, ChatTurn, Health, Media, MemoryItem, ReplyRequest, StoryMatch } from '../shared/types.ts'
 import { config, llmLive, zhihuLive } from './config.ts'
 import { fixtureObjects } from './fixtures.ts'
 import { MEDIA, TITLE_MAX, findCandidates, identify, pick, reply } from './pipeline.ts'
@@ -10,10 +10,10 @@ import { ApiError } from './errors.ts'
 import { IpLimiter } from './limits.ts'
 import { readCandidates } from './candidate.ts'
 import { parseSongName } from './song.ts'
-import { originMatcher, Semaphore, type RequestTime } from './util.ts'
+import { originMatcher, remaining, Semaphore, timedSignal, type RequestTime } from './util.ts'
 
 const NAME_MAX = TITLE_MAX + 20 // a song searches as 歌手的《歌名》
-export const app = new Hono<{ Variables: { time: RequestTime } }>()
+export const app = new Hono<{ Bindings: Partial<HttpBindings>; Variables: { time: RequestTime; bodyText: string } }>()
 
 // --- CORS: the public page is hosted on AiWorks (static), the API here on CloudBase. ---
 const allowOrigin = originMatcher(process.env.CORS_ORIGINS || 'https://*.aiworks.site,http://localhost:*,http://127.0.0.1:*')
@@ -33,19 +33,72 @@ app.use('/api/*', async (c, next) => {
   if (c.req.method === 'POST' && c.req.path === '/api/identify') return uploads.run(time, next)
   return next()
 })
-app.use('/api/*', bodyLimit({ maxSize: 3 * 1024 * 1024, onError: (c) => c.json({ ok: false, error: '图片太大了' }, 413) }))
+const maxBodyBytes = 3 * 1024 * 1024
+app.use('/api/*', async (c, next) => {
+  const tooLarge = () => c.json({ ok: false, error: '图片太大了' }, 413)
+  if (Number(c.req.header('Content-Length')) > maxBodyBytes) return tooLarge()
+  const stream = c.req.raw.body
+  if (!stream) return next()
+  const time = c.get('time')
+  const timer = timedSignal(time)
+  const reader = stream.getReader()
+  // Cancel settles a pending read. Node's adapter drains/closes incoming after response finish.
+  // Waiting for the underlying transport here would delay both the response and slot release.
+  const cancel = () => { void reader.cancel().catch(() => {}) }
+  timer.signal.addEventListener('abort', cancel, { once: true })
+  const decoder = new TextDecoder()
+  let bytes = 0
+  let text = ''
+  let finished = false
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      timer.signal.throwIfAborted()
+      remaining(time)
+      if (done) { finished = true; break }
+      bytes += value.byteLength
+      if (bytes > maxBodyBytes) return tooLarge()
+      text += decoder.decode(value, { stream: true })
+    }
+    c.set('bodyText', text + decoder.decode())
+  } catch (e) {
+    if (e instanceof ApiError) throw e
+    throw new ApiError('invalid_request')
+  } finally {
+    timer.dispose()
+    timer.signal.removeEventListener('abort', cancel)
+    if (!finished) {
+      cancel()
+      const incoming = c.env?.incoming
+      if (incoming && !incoming.destroyed && !incoming.complete) {
+        // The adapter bounds the socket drain. On Node a closed socket can still leave
+        // IncomingMessage's Web-stream bridge waiting for EOF after the response finished.
+        const socket = incoming.socket
+        const close = () => incoming.destroy()
+        if (socket.destroyed) close()
+        else {
+          socket.once('close', close)
+          incoming.once('end', () => socket.off('close', close))
+        }
+      }
+    }
+    reader.releaseLock()
+  }
+  return next()
+})
 
 function fail(c: Context, e: unknown) {
   const error = e instanceof ApiError ? e : new ApiError('internal')
   console.warn('[api]', c.req.path, error.code)
-  if (error.retryAfterSeconds) c.header('Retry-After', String(error.retryAfterSeconds))
+  if (error.retryAfterSeconds !== undefined) c.header('Retry-After', String(error.retryAfterSeconds))
   return c.json({ ok: false, error: error.message, code: error.code,
-    ...(error.retryAfterSeconds && { retryAfterSeconds: error.retryAfterSeconds }) }, error.status)
+    ...(error.retryAfterSeconds !== undefined && { retryAfterSeconds: error.retryAfterSeconds }) }, error.status)
 }
 app.onError((e, c) => fail(c, e))
 
 async function readBody<T>(c: Context): Promise<T> {
-  const body = await c.req.json().catch(() => { throw new ApiError('invalid_request') })
+  let body
+  try { body = JSON.parse(c.get('bodyText')) } catch { throw new ApiError('invalid_request') }
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new ApiError('invalid_request')
   return body
 }
@@ -107,10 +160,10 @@ app.post('/api/candidates', async (c) => {
     ? [...new Set(body.exclude.filter((id): id is string => typeof id === 'string').map((id) => id.slice(0, 300)).reverse())].slice(0, 500)
     : []
   const mode = body.matchMode === 'tiered-v1' ? body.matchMode : undefined
-  const { candidates, usedName, queries, partial, attemptedNames, hasUndelivered } = await findCandidates(names, exclude, c.get('time'), mode)
+  const { candidates, usedName, queries, partial, attemptedNames, hasUndelivered, continueNames } = await findCandidates(names, exclude, c.get('time'), mode)
   if (partial) c.header('X-Search-Partial', '1')
   console.log(`[candidates] ${Date.now() - t}ms name=${usedName} n=${candidates.length} partial=${partial}`)
-  return c.json<CandidateResult & { ok: true }>({ ok: true, candidates, usedName, queries, searchMeta: { attemptedNames, partial, hasUndelivered } })
+  return c.json<CandidateResult & { ok: true }>({ ok: true, candidates, usedName, queries, searchMeta: { attemptedNames, partial, hasUndelivered, ...(mode && { continueNames }) } })
 })
 
 app.post('/api/pick', async (c) => {
@@ -128,7 +181,7 @@ app.post('/api/pick', async (c) => {
 })
 
 app.post('/api/reply', async (c) => {
-  const b = await readBody<{ label?: string; excerpt?: string; turns?: unknown; question?: string; answer?: string; memory?: unknown; note?: unknown }>(c)
+  const b = await readBody<Partial<ReplyRequest> & { question?: unknown; answer?: unknown }>(c)
   const s = (x: unknown, n: number) => (typeof x === 'string' ? x.slice(0, n) : '')
   // new clients send the whole chat; pages built before 2026-11-18 send one question + one answer
   const turns: ChatTurn[] = Array.isArray(b.turns)
@@ -141,7 +194,11 @@ app.post('/api/reply', async (c) => {
         { by: 'user', text: s(b.answer, 300).trim() },
       ]
   if (turns.at(-1)?.by !== 'user' || !turns.at(-1)?.text) throw new ApiError('invalid_request', undefined, '没收到回答')
-  const result = await reply(s(b.label, TITLE_MAX), s(b.excerpt, 300), turns, memoryOf(b.memory), s(b.note, 100).trim(), c.get('time'))
+  const label = s(b.label, TITLE_MAX)
+  const media = b.media === undefined ? (b.match?.kind === 'similar' ? 'song' : '') : b.media
+  if (media !== '' && !MEDIA.includes(media)) throw new ApiError('invalid_request')
+  const match = readMatch(b.match, media, label)
+  const result = await reply(label, s(b.excerpt, 300), turns, memoryOf(b.memory), s(b.note, 100).trim(), c.get('time'), match)
   return c.json({ ok: true, ...result })
 })
 

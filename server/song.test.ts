@@ -15,6 +15,31 @@ const match = { kind: 'similar' as const, topic: expansion.name }
 const take = '这几个字像一句忍了半天才说出来的话。'
 const song = { kind: 'object', media: 'song', title, artist: '陈雪凝', take, expansion }
 
+test('wider song stops with bare title pending; verbatim continuation searches that title only', async t => {
+  const queries: string[] = []
+  const qualified = '乙的《候车室》', bare = '《候车室》'
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    const q = new URL(url).searchParams.get('Query')!
+    queries.push(q)
+    const count = q.includes(qualified) ? 8 : q.includes(bare) ? 1 : 0
+    return Response.json({ Code: 0, Data: { Items: Array.from({ length: count }, (_, i) => ({
+      Url: sample(i + (count === 8 ? 0 : 100)).url, ContentText: sample().text,
+    })) } })
+  })
+  const scan = await evaluateScan({ kind: 'object', label: '原歌', media: 'song', scene: '', remark: '', memo: '',
+    queryNames: ['《原歌》'], searchPlan: { exactNames: ['《原歌》'], expansion: { kind: 'similar', name: qualified } } })
+  assert.equal(scan.stop, 'batch-limit')
+  assert.deepEqual(scan.batches.map(b => b.names), [['《原歌》'], [qualified]])
+  const first = await (await post('candidates', { names: [qualified], matchMode: mode })).json()
+  assert.deepEqual(first.searchMeta.continueNames, [bare])
+  const second = await (await post('candidates', { names: first.searchMeta.continueNames, matchMode: mode,
+    exclude: first.candidates.map((c: { id: string }) => c.id) })).json()
+  assert.deepEqual(second.searchMeta.attemptedNames, [bare])
+  assert.deepEqual(second.searchMeta.continueNames, [])
+  assert.equal(second.candidates.length, 1)
+  assert.equal(queries.length, 6)
+})
+
 test('one tiered identify returns the original take and an independent, qualified similar song', async t => {
   let raw: object = song, calls = 0
   t.mock.method(globalThis, 'fetch', async () => { calls++; return modelResponse(JSON.stringify(raw)) })
