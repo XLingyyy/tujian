@@ -32,6 +32,13 @@ export interface SearchMeta {
   attemptedNames: string[]
   partial: boolean
   hasUndelivered: boolean
+  /**
+   * tiered-v1 (复核 R01, 2026-11-25): the names to send back next — with every candidate judged so far in `exclude` —
+   * to see the rest of this layer: names whose query failed, names with more results than this batch delivered, and
+   * names not reached (after the server's own expansion, e.g. a song's bare 《歌名》). Sending them back verbatim must
+   * search the same thing. [] = this layer has been searched through. Absent from servers before 2026-11-25.
+   */
+  continueNames?: string[]
 }
 export interface CandidateResult {
   candidates: Candidate[]
@@ -91,6 +98,17 @@ export interface ChatTurn {
   ask?: boolean // 刘看山 asked something (the chat is open while the last turn is an ask)
 }
 
+/** POST /api/reply body. `media` / `match` are new (复核 R02, 2026-11-25); older pages send neither. */
+export interface ReplyRequest {
+  label: string // what the user photographed (the card's label)
+  excerpt: string // the stranger's story, which may be about `match.topic` rather than `label`
+  turns: ChatTurn[]
+  memory: MemoryItem[]
+  note?: string
+  media?: Media // the photographed work's media; a 'similar' match without it is a song card saved before media was kept
+  match?: StoryMatch // which layer the story came from; absent = exact (old cards, old pages)
+}
+
 export interface ReplyResult {
   reply: string
   ask: string // follow-up question; '' = 刘看山 wraps the chat up
@@ -106,5 +124,6 @@ export interface Health {
 
 export type ApiErrorCode = 'server_busy' | 'budget_exhausted' | 'service_unavailable' | 'upstream_timeout'
   | 'upstream_invalid' | 'invalid_request' | 'rate_limited' | 'zhihu_busy' | 'internal'
+  | 'upstream_rate_limited' // a model / Zhihu HTTP 429 not covered by a business code (复核 R08); comes with retryAfterSeconds
 
 export type ApiResponse<T> = ({ ok: true } & T) | { ok: false; error: string; code?: string; retryAfterSeconds?: number }
