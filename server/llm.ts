@@ -41,10 +41,12 @@ export async function chatJson<T>(
   }
   // qwen3.x-flash etc. are reasoning models: left on, they spend max_tokens thinking and return
   // empty content (finish=length). Off = 2.9s & ~$0.00003 per identify in tests (2026-11-17).
-  if (config.llmBaseUrl.includes('openrouter.ai') && config.reasoning !== 'omit') {
+  // OpenRouter directly, or through our relay (which only forwards to OpenRouter): same request extras
+  const openrouter = config.llmBaseUrl.includes('openrouter.ai') || !!config.llmRelayToken
+  if (openrouter && config.reasoning !== 'omit') {
     body.reasoning = config.reasoning === 'off' ? { enabled: false } : { effort: config.reasoning, exclude: true }
   }
-  if (config.llmBaseUrl.includes('openrouter.ai')) body.usage = { include: true } // returns usage.cost (USD)
+  if (openrouter) body.usage = { include: true } // returns usage.cost (USD)
   const time = opts.time ?? { deadline: Date.now() + config.modelDeadlineMs }
   const payload = JSON.stringify(body)
   for (let i = 0; ; i++) {
@@ -58,7 +60,11 @@ export async function chatJson<T>(
         usage?: { cost?: number; prompt_tokens?: number; completion_tokens?: number }
       }>(`${config.llmBaseUrl}/chat/completions`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${config.llmKey}`, 'Content-Type': 'application/json' },
+        headers: {
+          Authorization: `Bearer ${config.llmKey}`,
+          'Content-Type': 'application/json',
+          ...(config.llmRelayToken && { 'X-Relay-Token': config.llmRelayToken }),
+        },
         body: payload,
       }, time, config.modelAttemptMs, () => attempts.take())
       const code = data?.error?.code

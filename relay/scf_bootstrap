@@ -1,0 +1,7 @@
+#!/bin/bash
+# Tencent Cloud SCF web function entry: listen on 9000. Uses the Node runtime picked in the console (18+ has fetch).
+export PORT=9000
+for n in /var/lang/node22/bin/node /var/lang/node20/bin/node /var/lang/node18/bin/node; do
+  if [ -x "$n" ]; then exec "$n" index.mjs; fi
+done
+exec node index.mjs

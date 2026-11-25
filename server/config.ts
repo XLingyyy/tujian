@@ -38,6 +38,9 @@ export const config = {
   zhihuSecret: env('ZHIHU_ACCESS_SECRET'),
   llmBaseUrl: env('LLM_BASE_URL', 'https://openrouter.ai/api/v1').replace(/\/$/, ''),
   llmKey: env('LLM_API_KEY'),
+  // OpenRouter refuses API calls from CloudBase's mainland IPs (2026-11-25): calls go through our own relay in Singapore
+  // (relay/). Set together with LLM_BASE_URL=<relay>/api/v1; the relay only forwards to OpenRouter and checks this token.
+  llmRelayToken: env('LLM_RELAY_TOKEN'),
   // 2026-11-18 benchmark (app/AGENTS.md 模型对比): seed 88/90 at 1.9s; deepseek 26/27 picks at 2.5s, pinned snapshot
   visionModel: env('VISION_MODEL', 'bytedance-seed/seed-2.0-mini'),
   textModel: env('TEXT_MODEL', 'deepseek/deepseek-v4.1-flash-1017'),
