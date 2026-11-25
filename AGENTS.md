@@ -321,7 +321,11 @@ npx tsx scripts/eval-pick.ts # 用研究标注评测"挑故事"提示词（需�
   - 先是 `UND_ERR_CONNECT_TIMEOUT`（openrouter.ai 的 Cloudflare IP，10 秒连不上）；
   - 之后是 `HTTP 400 Request path cannot be relayed`。
 - 同一时间本机直连 OpenRouter 正常，key 额度还剩约 $8.5。
-- 结论：CloudBase 上海容器到 OpenRouter 的出网被阻断或拦截。线上现在是 tujian-022（新代码 + 诊断日志），看山的识图和聊天要等出网恢复或换国内模型供应商才能用。
+- tujian-023 记录了响应来源：`url=https://openrouter.ai/api/v1/chat/completions server=cloudflare cf-ray=…-LAX content-type=application/json`。
+  - 请求确实到了 OpenRouter（Cloudflare 洛杉矶节点）；
+  - 这个 400 是 OpenRouter 自己返回的，不是中间层；
+  - 同样的请求本机发出就正常。
+- 结论：OpenRouter 在拒绝从 CloudBase 上海（大陆 IP）发出的 API 请求，不是我们的代码或路径问题。线上现在是 tujian-022（新代码 + 诊断日志），看山的识图和聊天要等出网恢复或换国内模型供应商才能用。
 
 ## 打磨待办（用户确认先不修，打磨阶段再做）
 
