@@ -28,19 +28,42 @@ const TIER: Record<Tier, { ink: string; bg: string }> = {
 const SERIF = `'Songti SC', 'STSong', 'Noto Serif SC', 'Noto Serif CJK SC', 'Source Han Serif SC', SimSun, serif`
 const SANS = `-apple-system, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif`
 
+/** 160 characters at their densest line breaking fit in ~40 lines; past that is not data the server sends. */
+const MAX_EXCERPT_LINES = 48
+
 const pad3 = (n: number) => String(n).padStart(3, '0')
 const dateOf = (ms: number) => {
   const d = new Date(ms)
   return `${d.getFullYear()}.${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}`
 }
 
-const loadImage = (src: string) =>
-  new Promise<HTMLImageElement | null>((resolve) => {
+/** 刘看山 at the foot of the picture is decoration: if he is not there in this long, draw without him (复核 R11). */
+const DECOR_MS = 2500
+
+/**
+ * Resolve to the image, or null when it failed, took longer than `timeoutMs` or the drawing was cancelled. Either
+ * way the listeners and the timer go, and a pending load is stopped (src cleared).
+ */
+function loadImage(src: string, timeoutMs: number, signal?: AbortSignal) {
+  return new Promise<HTMLImageElement | null>((resolve) => {
     const img = new Image()
-    img.onload = () => resolve(img)
-    img.onerror = () => resolve(null) // the picture still works without 刘看山 / the photo
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const done = (v: HTMLImageElement | null) => {
+      clearTimeout(timer)
+      img.onload = img.onerror = null
+      signal?.removeEventListener('abort', onAbort)
+      if (!v) img.src = ''
+      resolve(v)
+    }
+    const onAbort = () => done(null)
+    if (signal?.aborted) return resolve(null)
+    signal?.addEventListener('abort', onAbort)
+    timer = setTimeout(() => done(null), timeoutMs)
+    img.onload = () => done(img)
+    img.onerror = () => done(null)
     img.src = src
   })
+}
 
 /** Never start a line with closing punctuation: it hangs on the previous line instead. */
 const NO_START = new Set('，。、；：！？）」』”’》〉…—,.;:!?)]'.split(''))
@@ -211,9 +234,12 @@ async function layout(ctx: CanvasRenderingContext2D, card: SavedCard, photo: HTM
   }
   y += 18
 
-  // the stranger's words, verbatim
+  // the stranger's words, verbatim and whole: the picture grows to fit them (复核 R17). Only a stored excerpt far beyond
+  // what the server ever gives (it caps them at 160 characters) is cut, to a continuous prefix with nothing added to
+  // the quote; the note outside it says there is more.
   ctx.font = `30px ${SERIF}`
-  const ex = clamp(ctx, wrap(ctx, story.excerpt, CW - 46), 14, CW - 46)
+  const all = wrap(ctx, story.excerpt, CW - 46)
+  const ex = { lines: all.slice(0, MAX_EXCERPT_LINES), cut: all.length > MAX_EXCERPT_LINES }
   if (paint) {
     ctx.fillStyle = C.tint
     ctx.globalAlpha = 0.8
@@ -321,9 +347,17 @@ async function layout(ctx: CanvasRenderingContext2D, card: SavedCard, photo: HTM
   return { letterBottom, height: fy }
 }
 
-/** Draw `card` as a share picture; resolves to a JPEG blob. */
-export async function renderShareImage(card: SavedCard): Promise<Blob> {
-  const [photo, kanshan] = await Promise.all([loadImage(card.photo), loadImage(`${import.meta.env.BASE_URL}kanshan/hello.webp`)])
+/**
+ * Draw `card` as a share picture; resolves to a JPEG blob. `signal`: the sheet was closed, stop. The user's own photo
+ * is not optional: if it cannot be read this rejects with Error('photo') rather than export a letter without it.
+ */
+export async function renderShareImage(card: SavedCard, signal?: AbortSignal): Promise<Blob> {
+  const [photo, kanshan] = await Promise.all([
+    loadImage(card.photo, 10_000, signal), // a local data URL: fast, or broken
+    loadImage(`${import.meta.env.BASE_URL}kanshan/hello.webp`, DECOR_MS, signal),
+  ])
+  signal?.throwIfAborted()
+  if (!photo) throw new Error('photo')
   const step = matchLine(card.label, card.match)
   const measure = document.createElement('canvas').getContext('2d')!
   const { letterBottom, height } = await layout(measure, card, photo, kanshan, false, step)
@@ -367,5 +401,6 @@ export async function renderShareImage(card: SavedCard): Promise<Blob> {
     ctx.restore()
   }
   await layout(ctx, card, photo, kanshan, true, step)
+  signal?.throwIfAborted()
   return new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('toBlob failed'))), 'image/jpeg', 0.92))
 }

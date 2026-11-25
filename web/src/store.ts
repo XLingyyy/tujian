@@ -1,5 +1,5 @@
 import { get, update } from 'idb-keyval'
-import type { ChatTurn, MemoryItem, Mood, Story, StoryMatch } from '../../shared/types.ts'
+import type { ChatTurn, Media, MemoryItem, Mood, Story, StoryMatch } from '../../shared/types.ts'
 
 // Everything personal lives on the user's device (IndexedDB). The server keeps no user data,
 // which is also why the app needs no database.
@@ -24,16 +24,34 @@ export interface SavedCard {
   match?: StoryMatch // the layer the story was found in; category / prototype = one step back from the photo (2026-11-24)
   mood?: Mood // the story's mood as 刘看山 read it; picks his pose
   take?: string // a song nobody wrote about: 刘看山's own line on it (the card holds a similar song's story)
+  media?: Media // the photographed work (game / song / video); kept from 2026-11-25 so the chat knows what the photo was
 }
 
 const KEY = 'cards.v1'
 
-export async function loadCards(): Promise<SavedCard[]> {
+/**
+ * The stored 图鉴, or null when IndexedDB could not be read just now (blocked, private mode, a transient error).
+ * null is not "empty": the page says it could not read the 图鉴 and offers to read again (复核 R06).
+ */
+export async function loadCards(): Promise<SavedCard[] | null> {
   try {
-    return ((await get(KEY)) as SavedCard[] | undefined) ?? []
+    const v = await get(KEY)
+    return Array.isArray(v) ? (v as SavedCard[]) : []
   } catch {
-    return []
+    return null
   }
+}
+
+/** What the chat should know about the photo: a similar-song card saved before `media` was kept is a song card. */
+export const mediaOf = (c: SavedCard): Media => c.media || (c.match?.kind === 'similar' ? 'song' : '')
+
+/**
+ * Lines 刘看山 said before 2026-11-25 claimed 还没人讲过《X》 after one limited search. Shown, they now say what is
+ * true (复核 R15). Display only, and only that exact sentence we generated; nobody's own words are rewritten.
+ */
+export function shownLine(text: string, label: string) {
+  const old = `还没人讲过《${label}》。`
+  return text.startsWith(old) ? `这次没找到讲《${label}》的故事。` + text.slice(old.length) : text
 }
 
 /**
@@ -65,12 +83,14 @@ export const thingsCount = (cards: SavedCard[]) => new Set(cards.map((c) => c.sc
 /**
  * The card says so when its story was found one step back from the photo (card, album, share picture):
  * e.g. 照片拍的是澳门巴黎人铁塔，这段故事发生在它的原型埃菲尔铁塔. Empty for an exact match or an old card.
+ * It states the relation only: a limited search, or a story about X already in the 图鉴, cannot prove that nobody
+ * wrote about X (复核 R15). Computed when shown, so old cards read the same way.
  */
 export function matchLine(label: string, match?: StoryMatch) {
   if (!match || match.kind === 'exact' || !match.topic) return ''
   if (match.kind === 'prototype') return `照片拍的是${label}，这段故事发生在它的原型${match.topic}`
-  if ((match.kind as string) === 'similar') return `还没人讲过《${label}》，这段讲的是一首相似的歌：${match.topic}`
-  return `还没人讲过${label}，这段讲的是${match.topic}`
+  if ((match.kind as string) === 'similar') return `截图里是《${label}》，这段讲的是一首相似的歌：${match.topic}`
+  return `照片拍的是${label}，这段讲的是${match.topic}`
 }
 
 export type Tier = 'gold' | 'blue' | 'green' | 'plain'

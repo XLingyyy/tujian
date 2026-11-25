@@ -1,4 +1,4 @@
-import type { ApiResponse, Candidate, CandidateResult, ChatTurn, Health, IdentifyResult, MatchMode, Media, MemoryItem, PickResult, ReplyResult, StoryMatch } from '../../shared/types.ts'
+import type { ApiResponse, Candidate, CandidateResult, ChatTurn, Health, IdentifyResult, MatchMode, Media, MemoryItem, PickResult, ReplyRequest, ReplyResult, StoryMatch } from '../../shared/types.ts'
 
 /** The search protocol this page speaks: exact names first, then at most one step back (2026-11-24). */
 export const MATCH_MODE: MatchMode = 'tiered-v1'
@@ -123,6 +123,33 @@ export const api = {
   /** `match`: which layer this batch is judged against (tiered search); omitted for a server without a search plan. */
   pick: (label: string, names: string[], candidates: Candidate[], scene = '', media: Media = '', note = '', match?: StoryMatch) =>
     post<PickResult>('/api/pick', { label, names, candidates, scene, media, note, ...(match && { match }) }),
-  reply: (label: string, excerpt: string, turns: ChatTurn[], memory: MemoryItem[], note = '') =>
-    post<ReplyResult>('/api/reply', { label, excerpt, turns: turns.map(({ by, text }) => ({ by, text })), memory, note }),
+  /** `media` / `match`: what the photo was and which layer the story came from, so the chat does not take a story
+   *  about 咖啡 / 埃菲尔铁塔 / another song for one about the photographed thing (复核 R02). */
+  reply: (label: string, excerpt: string, turns: ChatTurn[], memory: MemoryItem[], note = '', media: Media = '', match?: StoryMatch) =>
+    post<ReplyResult>('/api/reply', {
+      label,
+      excerpt,
+      turns: turns.map(({ by, text }) => ({ by, text })),
+      memory,
+      note,
+      ...(media && { media }),
+      ...(match && { match }),
+    } satisfies ReplyRequest),
+}
+
+/** Codes after which the same request must wait: the server says how long (Retry-After). */
+const COOL = new Set(['rate_limited', 'upstream_rate_limited', 'zhihu_busy', 'server_busy'])
+const MAX_COOL_S = 600
+
+/** What a failed request should show, and until when the button that sent it stays off (复核 R07). */
+export interface Failure {
+  message: string
+  code?: string
+  retryAt?: number // ms epoch; only for a rate limit the server gave a window for
+  final: boolean // lookups are off / out of budget: retrying now cannot help, but the user may still try later
+}
+export function failureOf(e: unknown, fallback = '出了点问题，再试一次'): Failure {
+  if (!(e instanceof ApiError)) return { message: fallback, final: false }
+  const cool = e.code && COOL.has(e.code) && e.retryAfter && e.retryAfter > 0 ? Math.min(e.retryAfter, MAX_COOL_S) : 0
+  return { message: e.message, code: e.code, retryAt: cool ? Date.now() + cool * 1000 : undefined, final: e.final }
 }

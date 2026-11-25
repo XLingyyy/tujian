@@ -20,6 +20,9 @@ export default function App() {
   const latest = useRef<SavedCard[]>([]) // memory copy for when IndexedDB is unavailable
   const pending = useRef<Pending[]>([]) // changes IndexedDB has not taken yet; replayed on every commit until one lands
   const [unsaved, setUnsaved] = useState<Set<string>>(new Set()) // cards shown but only in memory: a reload loses them
+  // reading the 图鉴 can fail (IndexedDB blocked / transient): that is not an empty 图鉴 (复核 R06)
+  const [loaded, setLoaded] = useState<'loading' | 'ok' | 'failed'>('loading')
+  const commits = useRef(0) // bumped whenever a commit lands: a read that started earlier is older than what we hold
 
   /** Wake the API (cold start) and learn its mode; a scan awaits the same attempt. */
   const ensureReady = async () => {
@@ -28,11 +31,23 @@ export default function App() {
     return h
   }
 
+  /**
+   * Read the stored 图鉴. Cards kept only in memory meanwhile are pending changes and go on top of what was read;
+   * a read that a landed commit has overtaken is dropped (the commit's result is newer). Nothing is ever cleared.
+   */
+  const load = async () => {
+    setLoaded((s) => (s === 'ok' ? s : 'loading'))
+    const since = commits.current
+    const stored = await loadCards()
+    if (commits.current !== since) return setLoaded('ok')
+    if (!stored) return setLoaded('failed')
+    latest.current = pending.current.reduce((acc, p) => p.change(acc), stored)
+    setCards(latest.current)
+    setLoaded('ok')
+  }
+
   useEffect(() => {
-    void loadCards().then((c) => {
-      latest.current = c
-      setCards(c)
-    })
+    void load()
     void ensureReady()
     // back from the background after a while: the instance may have gone cold, wake it before the next scan
     const onVisible = () => document.visibilityState === 'visible' && void ensureReady()
@@ -56,6 +71,8 @@ export default function App() {
     if (stored) {
       pending.current = pending.current.filter((p) => !sent.includes(p))
       latest.current = stored
+      commits.current++
+      setLoaded('ok') // the transaction read the whole stored 图鉴: it is readable again
     } else if (change) latest.current = change.change(latest.current) // earlier pending changes are already in memory
     setCards(latest.current)
     setUnsaved(new Set(pending.current.map((p) => p.id)))
@@ -101,7 +118,7 @@ export default function App() {
             onAll={() => setTab('book')}
           />
         </div>
-        {tab === 'book' ? <Collection cards={cards} onOpen={setOpenId} /> : null}
+        {tab === 'book' ? <Collection cards={cards} loaded={loaded} onReload={() => void load()} onOpen={setOpenId} /> : null}
       </main>
       <nav className="tabs">
         <button className={tab === 'scan' ? 'on' : ''} onClick={() => setTab('scan')}>

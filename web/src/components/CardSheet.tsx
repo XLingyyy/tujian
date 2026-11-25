@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { SavedCard } from '../store.ts'
+import { shownLine, type SavedCard } from '../store.ts'
 import { Icon } from './Art.tsx'
 import { ShareSheet } from './ShareSheet.tsx'
 import { StoryCard, UnsavedNote } from './StoryCard.tsx'
@@ -26,6 +26,7 @@ export function CardSheet({ cards, id, unsaved, onFlush, onNav, onClose }: Props
   const touch = useRef<{ x: number; y: number } | null>(null)
   const [sharing, setSharing] = useState(false)
   const scroller = useRef<HTMLDivElement>(null)
+  const shareBtn = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
     const keep = document.body.style.overflow
@@ -39,11 +40,15 @@ export function CardSheet({ cards, id, unsaved, onFlush, onNav, onClose }: Props
   }, [id])
   // The neighbours change when a scan in the background adds a card while this one is open (review 2026-11-24 B16):
   // the key handler reads them from a ref instead of the render it was registered in.
-  const keys = useRef({ prev, next, onNav, onClose })
-  keys.current = { prev, next, onNav, onClose }
+  const keys = useRef({ prev, next, onNav, onClose, sharing })
+  keys.current = { prev, next, onNav, onClose, sharing }
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const k = keys.current
+      // the share sheet on top owns the keyboard: ←/→ here would swap the card it is drawing (复核 R12)
+      if (k.sharing || e.defaultPrevented) return
+      const t = e.target as HTMLElement | null
+      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return
       if (e.key === 'Escape') k.onClose()
       if (e.key === 'ArrowLeft' && k.prev) k.onNav(k.prev.id)
       if (e.key === 'ArrowRight' && k.next) k.onNav(k.next.id)
@@ -62,7 +67,7 @@ export function CardSheet({ cards, id, unsaved, onFlush, onNav, onClose }: Props
           <Icon name="close" />
           收起
         </button>
-        <button className="bar-btn" onClick={() => setSharing(true)}>
+        <button ref={shareBtn} className="bar-btn" onClick={() => setSharing(true)}>
           <Icon name="envelope" />
           分享
         </button>
@@ -115,7 +120,7 @@ export function CardSheet({ cards, id, unsaved, onFlush, onNav, onClose }: Props
             {card.take ? (
               <section>
                 <h3>看山说这首歌</h3>
-                <p>{card.take}</p>
+                <p>{shownLine(card.take, card.label)}</p>
               </section>
             ) : null}
             {card.userNote ? (
@@ -134,7 +139,7 @@ export function CardSheet({ cards, id, unsaved, onFlush, onNav, onClose }: Props
                 <div className="chat chat-past">
                   {card.talk!.map((t, k) => (
                     <p key={k} className={`line ${t.by}`}>
-                      {t.text}
+                      {t.by === 'kanshan' && k === 0 ? shownLine(t.text, card.label) : t.text}
                     </p>
                   ))}
                 </div>
@@ -152,7 +157,7 @@ export function CardSheet({ cards, id, unsaved, onFlush, onNav, onClose }: Props
           </button>
         </div>
       </div>
-      {sharing ? <ShareSheet card={card} onClose={() => setSharing(false)} /> : null}
+      {sharing ? <ShareSheet card={card} onClose={() => setSharing(false)} returnTo={shareBtn} /> : null}
     </div>
   )
 }

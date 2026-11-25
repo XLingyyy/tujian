@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
+import { AUTO_BATCHES, CONTINUE_BATCHES, MAX_LAYER_BATCHES, continueNames } from '../../../shared/search.ts'
 import type { Candidate, ChatTurn, Health, IdentifyResult, PickResult, Story, StoryMatch } from '../../../shared/types.ts'
-import { api, ApiError } from '../api.ts'
+import { api, ApiError, failureOf, type Failure } from '../api.ts'
+import { useCountdown } from '../countdown.ts'
 import { uid } from '../id.ts'
 import { placeholderPhoto, toJpeg } from '../image.ts'
-import { memoryFrom, seenFrom, type SavedCard } from '../store.ts'
+import { mediaOf, memoryFrom, seenFrom, type SavedCard } from '../store.ts'
 import { Icon } from './Art.tsx'
 import { CardReveal } from './CardReveal.tsx'
 import { Chat } from './Chat.tsx'
@@ -38,14 +40,29 @@ interface Props {
   onAll: () => void // go to the 图鉴
 }
 
-/** What a scan found, kept so "再找一个人" can look again without re-identifying. */
+/**
+ * One layer of a tiered search (the exact names, or the one step back), with how far it has got (复核 R01).
+ * It only moves on once a batch has been searched AND judged, so a failed step is simply run again.
+ */
+interface Layer {
+  match?: StoryMatch // undefined: a server that sent no search plan
+  names: string[] // what to send next for more of this layer; [] = searched through (shared/search.ts)
+  judged: Set<string> // candidates judged in this layer, sent as `exclude` (with the 图鉴's) so a continue moves on
+  pool: Candidate[] // all of them, for 「再找一个人」
+  batches: number
+  partial: boolean // the latest batch's search was partly missing (tiered: its names are in `names` again)
+}
+const layerOf = (names: string[], match?: StoryMatch): Layer => ({ match, names, judged: new Set(), pool: [], batches: 0, partial: false })
+
+/** What a scan found and how far it searched, kept so 「继续找找」 / 「再找一个人」 go on instead of starting over. */
 interface ScanCtx {
   scanId: string
   ident: IdentifyResult
   note: string
-  pool: Candidate[] // candidates of the layer the current card came from
-  match?: StoryMatch // that layer (tiered search); undefined when the server gave no search plan
-  names: string[] // what to search for more of that layer
+  layers: Layer[] // the exact layer, then at most one step back
+  wider?: StoryMatch // the step back this thing allows (works never widen, except a song → a similar song)
+  cardLayer: number // the layer the current card came from
+  lastPick?: PickResult // the latest verdict without a story: its question is the fallback
   used: Set<string> // stories already turned into cards
   authors: Set<string> // their (non-empty) authors: "再找一个人" means another person, not another answer by the same one
 }
@@ -57,6 +74,8 @@ const SLOW_MS = 9000
 /** Waking the API is usually instant; past this, say that 看山 is getting ready (cold start can take ~30 s). */
 const WAKING_MS = 600
 const KANSHAN = `${import.meta.env.BASE_URL}kanshan/`
+/** Thrown when the user has moved on to new photos mid-search: the old search's result is dropped, not shown. */
+const STALE = new Error('stale scan')
 
 /** The identification of exactly these photos and this line, so 「再试一次」 after a later step failed does not pay for it again. */
 interface IdentMemo {
@@ -65,6 +84,8 @@ interface IdentMemo {
   id: IdentifyResult
 }
 
+type Hunt = { result: PickResult; layer: number } | 'budget' | 'done'
+
 export function ScanFlow({ cards, health, ready, unsaved, onFlush, onSave, onUpdate, onOpen, onAll }: Props) {
   const cameraRef = useRef<HTMLInputElement>(null)
   const albumRef = useRef<HTMLInputElement>(null)
@@ -72,10 +93,12 @@ export function ScanFlow({ cards, health, ready, unsaved, onFlush, onSave, onUpd
   const selection = useRef(0) // bumped per photo selection; a stale compression result is dropped
   const identMemo = useRef<IdentMemo | null>(null)
   const prefetched = useRef(false)
+  const shareBtn = useRef<HTMLButtonElement>(null)
   const [processing, setProcessing] = useState(false) // photos are being resized
   const [phase, setPhase] = useState<Phase>('idle')
   const [shots, setShots] = useState<Shot[]>([])
   const [note, setNote] = useState('')
+  const [stageMsg, setStageMsg] = useState('') // some picked photos could not be read; the others are in
   const [ident, setIdent] = useState<IdentifyResult>()
   const [titles, setTitles] = useState<string[]>([])
   const [chosenTitle, setChosenTitle] = useState('')
@@ -86,16 +109,19 @@ export function ScanFlow({ cards, health, ready, unsaved, onFlush, onSave, onUpd
   const [error, setError] = useState('')
   // 'scan': can be retried with the same photos; 'photo': the picked file was unreadable; 'final': lookups are off / out of budget
   const [errorFrom, setErrorFrom] = useState<'scan' | 'photo' | 'final'>('scan')
+  const [coolUntil, setCoolUntil] = useState<number>() // a rate limit said when to ask again (复核 R07)
   const [waking, setWaking] = useState(false) // waiting for the API to come up before identifying
   const [notice, setNotice] = useState('')
   const [answer, setAnswer] = useState('')
   const [replying, setReplying] = useState(false)
-  const [replyFailed, setReplyFailed] = useState(false)
+  const [replyFail, setReplyFail] = useState<Failure>()
   const [chatClosed, setChatClosed] = useState(false)
   const [mockHint, setMockHint] = useState('')
   const [retrying, setRetrying] = useState(false)
-  const [stepBack, setStepBack] = useState<StoryMatch>()
-  const [sharing, setSharing] = useState(false) // searching one step back (生椰拿铁 → 咖啡, a replica → its prototype)
+  const [stepBack, setStepBack] = useState<StoryMatch>() // searching one step back (生椰拿铁 → 咖啡, a replica → its prototype)
+  const [canContinue, setCanContinue] = useState(false) // stopped at the batch budget with more left to read
+  const [sharing, setSharing] = useState(false)
+  const wait = useCountdown(coolUntil)
 
   const mock = health?.llm === 'mock'
   const busy = phase === 'looking' || phase === 'named' || phase === 'searching' || phase === 'picking'
@@ -127,13 +153,19 @@ export function ScanFlow({ cards, health, ready, unsaved, onFlush, onSave, onUpd
     setWaking(false)
     setNotice('')
     setAnswer('')
-    setReplyFailed(false)
+    setReplyFail(undefined)
     setChatClosed(false)
     setRetrying(false)
     setStepBack(undefined)
+    setCanContinue(false)
     ctx.current = null
   }
 
+  /**
+   * Resize the picked photos one by one: an unreadable one is left out and said so, the readable ones (in the order
+   * picked) still come in, and the photos and line already staged stay (复核 R05). Only when nothing could be read
+   * from a fresh pick does it end on an error, with a way back to what was there.
+   */
   async function addFiles(files: File[]) {
     if (busy) return
     const fresh = phase !== 'staging'
@@ -142,21 +174,30 @@ export function ScanFlow({ cards, health, ready, unsaved, onFlush, onSave, onUpd
     if (!picked.length) return
     // Starting a scan, adding more or 重新选 waits for this; a newer selection makes this one stale.
     const mine = ++selection.current
+    const was = { phase, card }
     setProcessing(true)
     try {
-      const made = await Promise.all(picked.map(async (f) => ({ big: await toJpeg(f, 1024, 0.8), thumb: await toJpeg(f, 480, 0.72) })))
+      // a file counts only when both sizes came out (a big without a thumb is not a usable photo)
+      const made = await Promise.allSettled(picked.map(async (f) => ({ big: await toJpeg(f, 1024, 0.8), thumb: await toJpeg(f, 480, 0.72) })))
       if (mine !== selection.current) return
-      if (fresh) {
-        resetScan()
-        setNote('')
-        setShots(made)
-      } else setShots((prev) => [...prev, ...made].slice(0, MAX_SHOTS))
-      setPhase('staging')
-    } catch {
-      if (mine !== selection.current) return
-      setError('这张图片读不出来，换一张试试')
-      setErrorFrom('photo')
-      setPhase('error')
+      const ok = made.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []))
+      const bad = made.length - ok.length
+      const msg = !bad ? '' : ok.length ? `有 ${bad} 张图片读不出来，先用其他的。` : picked.length > 1 ? '这几张图片都读不出来，换几张试试。' : '这张图片读不出来，换一张试试。'
+      if (ok.length) {
+        if (fresh) {
+          resetScan()
+          setNote('')
+          setShots(ok)
+        } else setShots((prev) => [...prev, ...ok].slice(0, MAX_SHOTS))
+        setStageMsg(msg)
+        setPhase('staging')
+      } else if (!fresh) setStageMsg(msg) // still staging, with what was already there
+      else if (was.phase === 'done' && was.card) setNotice(msg) // the card on screen stays
+      else {
+        setError(msg)
+        setErrorFrom('photo')
+        setPhase('error')
+      }
     } finally {
       if (mine === selection.current) setProcessing(false)
     }
@@ -166,17 +207,21 @@ export function ScanFlow({ cards, health, ready, unsaved, onFlush, onSave, onUpd
     const p = placeholderPhoto(mockHint || health?.mockObjects?.[0] || '保温杯')
     resetScan()
     setNote('')
+    setStageMsg('')
     setShots([{ big: p, thumb: p }])
     setPhase('staging')
   }
 
   /** Show the chosen title for a beat, then lay the new card face down. */
-  async function presentCard(result: PickResult, c: ScanCtx, label: string) {
+  async function presentCard(result: PickResult, c: ScanCtx, layer: number) {
+    const label = c.ident.label
     const story = result.story!
-    // a similar song's story: before asking, 看山 says what he makes of the user's own song
-    const take = result.match?.kind === 'similar' ? `还没人讲过《${label}》。${c.ident.take ?? ''}`.trim() : ''
+    // a similar song's story: before asking, 看山 says what he makes of the user's own song. "这次": one search
+    // cannot prove nobody ever wrote about it (复核 R15)
+    const take = result.match?.kind === 'similar' ? `这次没找到讲《${label}》的故事。${c.ident.take ?? ''}`.trim() : ''
     c.used.add(idOf(story))
     if (story.author) c.authors.add(story.author)
+    c.cardLayer = layer
     setChosenTitle(story.title)
     await sleep(1100)
     if (ctx.current !== c) return // the user has moved on to new photos: this result is dropped, not saved
@@ -197,20 +242,128 @@ export function ScanFlow({ cards, health, ready, unsaved, onFlush, onSave, onUpd
       match: result.match,
       mood: result.mood,
       take: take || undefined,
+      media: c.ident.media || undefined,
     }
     const saved = await onSave(draft)
     setPick(result)
     setCard(saved)
     setFlipped(false)
     setAnswer('')
-    setReplyFailed(false)
+    setReplyFail(undefined)
     setChatClosed(false)
     setPhase('reveal')
+  }
+
+  /**
+   * Search one more batch of `L` and judge it; the layer moves on only after both worked. `early`: the first
+   * search, already started while 刘看山 named the thing.
+   */
+  async function step(c: ScanCtx, L: Layer, early?: ReturnType<typeof api.candidates>): Promise<PickResult | null> {
+    const id = c.ident
+    const sent = L.names
+    const r = await (early ?? api.candidates(sent, [...seenFrom(cards), ...L.judged]))
+    if (ctx.current !== c) throw STALE
+    // not a story already carded, nor another answer by a person already carded (anonymous: by URL only)
+    const fresh = r.candidates.filter((x) => !L.judged.has(x.id) && !c.used.has(x.id) && !(x.author && c.authors.has(x.author)))
+    if (fresh.length) {
+      setFound(fresh.length)
+      setTitles(titlesOf(fresh))
+    }
+    let res: PickResult | null = null
+    // judge in batches the server accepts whole; stop at the first story. A server without a plan is always asked
+    // (its verdict carries the fallback question).
+    for (let i = 0; i < fresh.length || (!L.match && i === 0); i += PICK_BATCH) {
+      res = await api.pick(id.label, id.queryNames, fresh.slice(i, i + PICK_BATCH), id.scene, id.media, c.note, L.match)
+      if (ctx.current !== c) throw STALE
+      // a story from the wider layer is only shown with its label; without one it would pass as an exact match
+      if (res.story && L.match && L.match.kind !== 'exact' && res.match?.kind !== L.match.kind) res = { ...res, story: null }
+      if (res.story) break
+    }
+    L.batches++
+    L.partial = r.partial
+    L.names = continueNames(r.searchMeta, sent)
+    for (const x of r.candidates) {
+      if (!L.judged.has(x.id)) L.pool.push(x)
+      L.judged.add(x.id)
+    }
+    if (res && !res.story) c.lastPick = res
+    return res?.story ? res : null
+  }
+
+  /**
+   * Run the tiered search on from where it got to: the exact layer until it is searched through, then the one step
+   * back. `quota`: batches this call may run, per layer and in all. Ends with a story, at the budget with more left
+   * ('budget': the user may continue), or with everything searched ('done'). A layer past MAX_LAYER_BATCHES counts
+   * as searched through.
+   */
+  async function hunt(c: ScanCtx, quota: { exact: number; wider: number; total: number }, early?: ReturnType<typeof api.candidates>): Promise<Hunt> {
+    for (;;) {
+      const k = c.layers.length - 1
+      const L = c.layers[k]
+      if (!L.names.length || L.batches >= MAX_LAYER_BATCHES) {
+        if (k === 0 && c.wider) {
+          // one step back, said out loud: nobody wrote about 生椰拿铁 here → stories about 咖啡; a replica → its prototype.
+          // Its own judged set: a story rejected for the photo may fit its prototype; the 图鉴's stories stay excluded.
+          c.layers.push(layerOf([c.wider.topic], c.wider))
+          setRetrying(false)
+          setStepBack(c.wider)
+          continue
+        }
+        return 'done'
+      }
+      const key = k ? 'wider' : 'exact'
+      if (quota.total <= 0 || quota[key] <= 0) return 'budget'
+      quota.total--
+      quota[key]--
+      if (L.batches && !k) setRetrying(true)
+      const r = await step(c, L, early)
+      early = undefined
+      if (r) return { result: r, layer: k }
+    }
+  }
+
+  /** What the search came to: a card, or a no-card ending that says honestly how far it got. */
+  async function finish(c: ScanCtx, out: Hunt) {
+    if (typeof out === 'object') return await presentCard(out.result, c, out.layer)
+    const id = c.ident
+    const L = c.layers.at(-1)!
+    const topic = L.match && L.match.kind !== 'exact' ? L.match.topic : id.label
+    const take = id.take ? ` ${id.take}` : ''
+    const fallbackQuestion = id.media ? `你和${id.label}有什么故事吗？` : `你的${id.label}有什么故事吗？`
+    const name = id.media === 'song' ? `《${id.label}》` : id.label
+    const wider = c.layers[1]?.match
+    // 'budget': not everything was read, so it must not say nobody wrote about it (复核 R01)
+    const nobody =
+      out === 'budget'
+        ? `这次先翻到这儿，讲${L === c.layers[0] ? name : topic}的还有一些没看完。${id.media === 'song' ? take : ''}`
+        : id.media === 'song'
+          ? wider?.kind === 'similar'
+            ? `这次没找到讲${name}的亲身经历，相似的${wider.topic}也没挑到合适的。${take}`
+            : `这次没找到讲${name}的亲身经历。${take}`
+          : wider
+            ? `这次没找到讲${id.label}的亲身经历，退一步找${wider.topic}也没挑到合适的。`
+            : `这次没找到有人讲过${id.label}的亲身经历。`
+    setCanContinue(out === 'budget')
+    setRetrying(false)
+    setPick({ story: null, note: nobody, question: c.lastPick?.question || fallbackQuestion, checked: c.lastPick?.checked ?? 0 })
+    setPhase('done')
+  }
+
+  function failed(e: unknown) {
+    if (e === STALE) return
+    const f = failureOf(e)
+    setWaking(false)
+    setRetrying(false)
+    setError(f.message)
+    setErrorFrom(f.final ? 'final' : 'scan')
+    setCoolUntil(f.retryAt)
+    setPhase('error')
   }
 
   async function run() {
     if (!shots.length || processing) return
     resetScan()
+    setStageMsg('')
     const line = note.trim()
     try {
       setPhase('looking')
@@ -236,135 +389,99 @@ export function ScanFlow({ cards, health, ready, unsaved, onFlush, onSave, onUpd
       if (id.kind !== 'object') return setPhase('refused')
 
       setPhase('named')
-      // Tiered search (the server sent a plan): the exact names first, at most two batches, then at most one step
-      // back. A server without a plan gets the old flow: everyday name, then the broader names once.
+      // Tiered search (the server sent a plan): the exact names first, then at most one step back, each layer within
+      // a batch budget (shared/search.ts). A server without a plan gets the old flow: everyday name, then the broader
+      // names once.
       const plan = id.searchPlan
-      const exact: StoryMatch | undefined = plan ? { kind: 'exact', topic: id.label } : undefined
-      const firstNames = plan ? plan.exactNames : id.queryNames
+      const ex = plan?.expansion
+      const c: ScanCtx = {
+        scanId: uid(),
+        ident: id,
+        note: line,
+        layers: [layerOf(plan ? plan.exactNames : id.queryNames, plan ? { kind: 'exact', topic: id.label } : undefined)],
+        wider: plan && ex && (!id.media || (ex.kind === 'similar' && id.media === 'song')) ? { kind: ex.kind, topic: ex.name } : undefined,
+        cardLayer: 0,
+        used: new Set(),
+        authors: new Set(),
+      }
+      ctx.current = c
       // search while the user reads 刘看山's first line
-      const searching = api.candidates(firstNames, seenFrom(cards))
+      const searching = api.candidates(c.layers[0].names, seenFrom(cards))
       searching.catch(() => {}) // a failure during the pause is handled at the await below, not reported as unhandled
       await sleep(1400)
+      if (ctx.current !== c) return
       setPhase('searching')
-      const first = await searching
-      let incomplete = first.partial // part of the search failed: an empty result is not "nobody wrote about it"
-      const c: ScanCtx = { scanId: uid(), ident: id, note: line, pool: [...first.candidates], match: exact, names: firstNames, used: new Set(), authors: new Set() }
-      ctx.current = c
-      setFound(first.candidates.length)
-      setTitles(titlesOf(first.candidates))
+      await searching
       setPhase('picking')
-      const judge = (cs: Candidate[], m?: StoryMatch) => api.pick(id.label, id.queryNames, cs, id.scene, id.media, line, m)
 
-      let result: PickResult | null = first.candidates.length || !plan ? await judge(first.candidates, exact) : null
-      if (plan) {
-        const meta = first.searchMeta
-        const tried = meta?.attemptedNames ?? plan.exactNames
-        const untried = plan.exactNames.filter((n) => !tried.includes(n))
-        if (!result?.story && !incomplete && (meta?.hasUndelivered || untried.length)) {
-          // a second batch of the same thing: names not searched yet, or more results than one batch
-          setRetrying(true)
-          const more = await api.candidates(meta?.hasUndelivered ? [...tried, ...untried] : untried, [...seenFrom(cards), ...c.pool.map((x) => x.id)])
-          incomplete ||= more.partial
-          if (more.candidates.length) {
-            c.pool.push(...more.candidates)
-            setFound(more.candidates.length)
-            setTitles(titlesOf(more.candidates))
-            result = await judge(more.candidates, exact)
-          }
-        }
-        // works never widen, except a song: nobody wrote about it → a similar, better-known song (2026-11-24)
-        if (!result?.story && !incomplete && plan.expansion && (!id.media || plan.expansion.kind === 'similar')) {
-          // one step back, said out loud: nobody wrote about 生椰拿铁 → stories about 咖啡; a replica → its prototype
-          const wider: StoryMatch = { kind: plan.expansion.kind, topic: plan.expansion.name }
-          setRetrying(false)
-          setStepBack(wider)
-          const more = await api.candidates([wider.topic], seenFrom(cards)) // a story judged against the photo may fit its prototype
-          incomplete ||= more.partial
-          if (more.candidates.length) {
-            setFound(more.candidates.length)
-            setTitles(titlesOf(more.candidates))
-            const r = await judge(more.candidates, wider)
-            // a story from the wider layer is only shown with its label; without one it would pass as an exact match
-            if (r.story && r.match?.kind === wider.kind) {
-              c.pool = [...more.candidates]
-              c.match = wider
-              c.names = [wider.topic]
-              result = r
-            }
-          }
-        }
-      } else if (!result?.story && id.queryNames.length > 1) {
-        // nothing first-hand under the everyday name: try the broader names once
+      if (plan) return await finish(c, await hunt(c, { exact: AUTO_BATCHES.exact, wider: AUTO_BATCHES.wider, total: AUTO_BATCHES.exact + AUTO_BATCHES.wider }, searching))
+      // old server, no plan: the everyday name, then the broader names once
+      const L = c.layers[0]
+      let result = await step(c, L, searching)
+      let partial = L.partial
+      if (!result && id.queryNames.length > 1) {
         setRetrying(true)
-        const more = await api.candidates(id.queryNames.slice(1), [...seenFrom(cards), ...first.candidates.map((x) => x.id)])
-        incomplete ||= more.partial
-        if (more.candidates.length) {
-          c.pool.push(...more.candidates)
-          setFound(more.candidates.length)
-          setTitles(titlesOf(more.candidates))
-          result = await judge(more.candidates)
-        }
+        L.names = id.queryNames.slice(1)
+        result = await step(c, L)
+        partial ||= L.partial
       }
-      if (result?.story) return await presentCard(result, c, id.label)
-      if (incomplete) throw new ApiError('知乎那边有一部分没搜完，照片还在，再试一次也许就有了', 'partial')
-      const fallbackQuestion = id.media ? `你和${id.label}有什么故事吗？` : `你的${id.label}有什么故事吗？`
-      const take = id.take ? ` ${id.take}` : ''
-      const nobody =
-        id.media === 'song'
-          ? plan?.expansion?.kind === 'similar'
-            ? `还没人讲过《${id.label}》，相似的${plan.expansion.name}也没挑到合适的。${take}`
-            : `还没人讲过《${id.label}》。${take}`
-          : plan?.expansion && !id.media
-            ? `还没人讲过${id.label}，退一步找${plan.expansion.name}也没挑到合适的。`
-            : `这次没找到有人讲过${id.label}的亲身经历。`
-      setPick({ story: null, note: nobody, question: result?.question || fallbackQuestion, checked: result?.checked ?? 0 })
-      setPhase('done')
+      L.names = id.queryNames // 「再找一个人」 / a retry search these again
+      if (!result && partial) throw new ApiError('知乎那边有一部分没搜完，照片还在，再试一次也许就有了', 'partial')
+      await finish(c, result ? { result, layer: 0 } : 'done')
     } catch (e) {
-      setWaking(false)
-      setError(e instanceof ApiError ? e.message : '出了点问题，再试一次')
-      setErrorFrom(e instanceof ApiError && e.final ? 'final' : 'scan')
-      setPhase('error')
+      failed(e)
     }
   }
 
-  /** Same thing, another stranger: re-read what this scan already fetched, then search a little wider. */
+  /** 「继续找找」 / retry after a failed step: go on from where this scan's search got to, with a fresh small budget. */
+  async function resume() {
+    const c = ctx.current
+    if (!c || processing || wait) return
+    setCanContinue(false)
+    setNotice('')
+    setChosenTitle('')
+    setRetrying(true)
+    setPhase('picking')
+    try {
+      await finish(c, await hunt(c, { exact: CONTINUE_BATCHES, wider: CONTINUE_BATCHES, total: CONTINUE_BATCHES }))
+    } catch (e) {
+      failed(e)
+    }
+  }
+
+  /** Same thing, another stranger: re-read what this layer already fetched, then read on in it. */
   async function another() {
     const c = ctx.current
-    if (!c || !card || processing) return // new photos are coming in: the old card's search must not start
+    if (!c || !card || processing || wait) return // new photos are coming in: the old card's search must not start
     const { ident: id } = c
+    const L = c.layers[c.cardLayer]
     setNotice('')
     setChosenTitle('')
     setRetrying(false)
     setPhase('picking')
-    // not a story already carded, nor another answer by a person already carded (anonymous: by URL only)
-    const unseen = (cs: Candidate[]) => cs.filter((x) => !c.used.has(x.id) && !(x.author && c.authors.has(x.author)))
-    /** Judge in batches the server accepts whole; stop at the first story. */
-    const judge = async (cs: Candidate[]) => {
-      let r: PickResult | null = null
-      for (let i = 0; i < cs.length && !r?.story; i += PICK_BATCH) {
-        const batch = cs.slice(i, i + PICK_BATCH)
+    try {
+      const unseen = L.pool.filter((x) => !c.used.has(x.id) && !(x.author && c.authors.has(x.author)))
+      let result: PickResult | null = null
+      for (let i = 0; i < unseen.length && !result?.story; i += PICK_BATCH) {
+        const batch = unseen.slice(i, i + PICK_BATCH)
         setFound(batch.length)
         setTitles(titlesOf(batch))
-        r = await api.pick(id.label, id.queryNames, batch, id.scene, id.media, c.note, c.match)
-        if (r.story && c.match && r.match?.kind !== c.match.kind) r = null // a wider-layer story must come back labelled
+        result = await api.pick(id.label, id.queryNames, batch, id.scene, id.media, c.note, L.match)
+        if (ctx.current !== c) return
+        if (result.story && L.match && L.match.kind !== 'exact' && result.match?.kind !== L.match.kind) result = null // must come back labelled
       }
-      return r
-    }
-    try {
-      let result = await judge(unseen(c.pool))
-      if (!result?.story) {
+      if (!result?.story && L.names.length && L.batches < MAX_LAYER_BATCHES) {
         setRetrying(true)
-        const more = await api.candidates(c.names, [...seenFrom(cards), ...c.pool.map((x) => x.id)])
-        c.pool.push(...more.candidates)
-        result = await judge(unseen(more.candidates))
-        if (!result?.story && more.partial) throw new ApiError('知乎那边有一部分没搜完，等一下再找一次', 'partial')
+        result = await step(c, L)
       }
       if (ctx.current !== c) return
-      if (result?.story) return await presentCard(result, c, id.label)
-      setNotice(`暂时没找到别人讲过${c.match && c.match.kind !== 'exact' ? c.match.topic : id.label}了。`)
+      if (result?.story) return await presentCard(result, c, c.cardLayer)
+      setNotice(`暂时没找到别人讲过${L.match && L.match.kind !== 'exact' ? L.match.topic : id.label}了。`)
     } catch (e) {
-      if (ctx.current !== c) return
-      setNotice(e instanceof ApiError ? e.message : '出了点问题，再试一次')
+      if (e === STALE || ctx.current !== c) return
+      const f = failureOf(e)
+      setNotice(f.message)
+      setCoolUntil(f.retryAt)
     }
     setRetrying(false)
     setPhase('done') // the previous card stays
@@ -376,12 +493,12 @@ export function ScanFlow({ cards, health, ready, unsaved, onFlush, onSave, onUpd
     const talk = card.talk ?? [{ by: 'kanshan', text: card.question, ask: true }]
     const turns: ChatTurn[] = [...talk, { by: 'user', text }]
     setReplying(true)
-    setReplyFailed(false)
+    setReplyFail(undefined)
     setCard({ ...card, talk: turns }) // show the answer right away
     setAnswer('')
     try {
       const others = cards.filter((x) => x.id !== card.id) // this card's own facts travel in `turns` / `note`
-      const r = await api.reply(card.label, card.story.excerpt, turns, memoryFrom(others), card.userNote ?? '')
+      const r = await api.reply(card.label, card.story.excerpt, turns, memoryFrom(others), card.userNote ?? '', mediaOf(card), card.match)
       const updated: SavedCard = {
         ...card,
         talk: [...turns, { by: 'kanshan', text: r.reply }, ...(r.ask ? [{ by: 'kanshan' as const, text: r.ask, ask: true }] : [])],
@@ -391,10 +508,10 @@ export function ScanFlow({ cards, health, ready, unsaved, onFlush, onSave, onUpd
       }
       setCard(updated)
       onUpdate(updated)
-    } catch {
+    } catch (e) {
       setCard(card) // the answer is not kept until 看山 has heard it; it goes back into the box
       setAnswer(text)
-      setReplyFailed(true)
+      setReplyFail(failureOf(e, '看山没听清，再发一次？')) // why, and how long to wait when rate limited (复核 R07)
     } finally {
       setReplying(false)
     }
@@ -404,10 +521,14 @@ export function ScanFlow({ cards, health, ready, unsaved, onFlush, onSave, onUpd
   const talk = card?.talk ?? []
   const chatOpen = !!card && !chatClosed && !!talk.at(-1)?.ask
   const chatOver = !!card && !chatOpen && !replying
+  // The number on screen is the stored one: a card first kept only in memory is renumbered when it lands (复核 R04).
+  // Only `no` comes from the 图鉴; the rest (an answer still on its way) stays this view's.
+  const shown = card && { ...card, no: cards.find((x) => x.id === card.id)?.no ?? card.no }
+  const name = ident?.media === 'song' ? `《${label}》` : label
 
   let mood: Mood = 'hello'
   let say = '拍一样身边的东西，或者传张游戏、听歌的截图。我去知乎找找，有谁也记得它。'
-  if (phase === 'staging') [mood, say] = ['hello', shots.length < MAX_SHOTS ? '第一张是主角。还可以再加两张，或者跟我说说它。' : '看清楚了。有什么想跟我说的吗？']
+  if (phase === 'staging') [mood, say] = ['hello', stageMsg || (shots.length < MAX_SHOTS ? '第一张是主角。还可以再加两张，或者跟我说说它。' : '看清楚了。有什么想跟我说的吗？')]
   if (phase === 'looking')
     [mood, say] = ['sway', waking ? '看山正在准备，照片已经放好了……' : slow ? '这张有点难认，再仔细看看……' : shots.length > 1 ? `让我看看这 ${shots.length} 张……` : '让我看看……']
   if (phase === 'named') [mood, say] = ['hello', ident?.remark || `是${label}。`]
@@ -419,12 +540,12 @@ export function ScanFlow({ cards, health, ready, unsaved, onFlush, onSave, onUpd
         ? '找到了。'
         : stepBack
           ? stepBack.kind === 'prototype'
-            ? `${label}没人讲过。它是照着${stepBack.topic}建的，我去找找讲${stepBack.topic}的……`
+            ? `这次没找到讲${label}的。它是照着${stepBack.topic}建的，我去找找讲${stepBack.topic}的……`
             : stepBack.kind === 'similar'
-              ? `还没人讲过《${label}》。我知道一首相似的：${stepBack.topic}，去找找讲它的……`
-              : `还没人讲过${label}。我退一步，找找讲${stepBack.topic}的……`
+              ? `这次没找到讲${name}的。我知道一首相似的：${stepBack.topic}，去找找讲它的……`
+              : `这次没找到讲${label}的。我退一步，找找讲${stepBack.topic}的……`
           : retrying
-            ? '这些都不太合适，换个说法再找找……'
+            ? '这些都不太合适，再往后翻翻……'
             : slow
               ? '还在翻，别急。好故事有时候藏得深。'
               : found
@@ -432,7 +553,7 @@ export function ScanFlow({ cards, health, ready, unsaved, onFlush, onSave, onUpd
                 : '再找找……',
     ]
   if (phase === 'reveal') [mood, say] = [flipped ? poseFor(pick?.mood, 'hello') : 'hello', flipped ? (pick?.note ?? '') : '找到一个人。翻开看看？']
-  if (phase === 'done') [mood, say] = card ? [poseFor(card.mood, 'idle'), notice || pick?.note || card.note] : ['sleepy', pick?.note ?? '']
+  if (phase === 'done') [mood, say] = card ? [poseFor(card.mood, 'idle'), notice || pick?.note || card.note] : ['sleepy', notice || pick?.note || '']
   if (phase === 'refused') [mood, say] = ['sleepy', REFUSE[ident?.kind ?? 'unclear']]
   if (phase === 'error') [mood, say] = ['sleepy', error]
 
@@ -442,9 +563,13 @@ export function ScanFlow({ cards, health, ready, unsaved, onFlush, onSave, onUpd
     if (fs.length) void addFiles(fs)
   }
 
-  const showCard = !!card && (phase === 'reveal' || phase === 'done')
-  // a scan that failed (network, cold start, busy) can go again with the same photos and line (review 2026-11-24 B11)
+  const showCard = !!shown && (phase === 'reveal' || phase === 'done')
+  // a scan that failed (network, cold start, busy) can go again with the same photos and line (review 2026-11-24 B11);
+  // a failure mid-search goes on from where it got to instead of paying for the first batches again
   const canRetry = phase === 'error' && errorFrom === 'scan' && shots.length > 0
+  // an unreadable new photo must not strand the photos and line that were staged before
+  const canBack = phase === 'error' && errorFrom !== 'final' && shots.length > 0
+  const later = (s: string) => (wait ? `${s}（${wait} 秒后）` : s)
 
   return (
     <section className="scan" data-phase={phase}>
@@ -466,14 +591,15 @@ export function ScanFlow({ cards, health, ready, unsaved, onFlush, onSave, onUpd
             selection.current++ // a photo still being resized must not reopen this page
             setProcessing(false)
             setShots([])
+            setStageMsg('')
             setPhase('idle')
           }}
         />
       ) : showCard ? (
         <CardReveal
-          card={card}
+          card={shown}
           flipped={flipped}
-          unsaved={unsaved.has(card.id)}
+          unsaved={unsaved.has(shown.id)}
           onFlip={() => {
             setFlipped(true)
             setTimeout(() => setPhase((p) => (p === 'reveal' ? 'done' : p)), 900)
@@ -487,7 +613,7 @@ export function ScanFlow({ cards, health, ready, unsaved, onFlush, onSave, onUpd
         </div>
       ) : null}
 
-      {showCard && flipped && unsaved.has(card.id) ? <UnsavedNote onFlush={onFlush} /> : null}
+      {showCard && flipped && unsaved.has(shown.id) ? <UnsavedNote onFlush={onFlush} /> : null}
 
       {phase === 'picking' ? <Peek titles={titles} chosen={chosenTitle} /> : null}
 
@@ -500,7 +626,7 @@ export function ScanFlow({ cards, health, ready, unsaved, onFlush, onSave, onUpd
           answer={answer}
           onAnswer={setAnswer}
           replying={replying}
-          failed={replyFailed}
+          failed={replyFail}
           onSend={() => void sendAnswer()}
           onSkip={() => setChatClosed(true)}
         />
@@ -508,27 +634,39 @@ export function ScanFlow({ cards, health, ready, unsaved, onFlush, onSave, onUpd
 
       {!busy && phase !== 'staging' && phase !== 'reveal' && !chatOpen && !replying ? (
         <div className="actions">
+          {phase === 'done' && !card && canContinue && ctx.current ? (
+            <button className="btn primary big" disabled={processing || wait > 0} onClick={() => void resume()}>
+              {later('继续找找')}
+            </button>
+          ) : null}
           {phase === 'done' && card && chatOver ? (
-            <button className="btn soft" onClick={() => setSharing(true)}>
+            <button ref={shareBtn} className="btn soft" onClick={() => setSharing(true)}>
               把这封信分享出去
             </button>
           ) : null}
           {phase === 'done' && card && chatOver && ctx.current ? (
-            <button className="btn soft" disabled={processing} onClick={() => void another()}>
-              再找一个人讲{label}
+            <button className="btn soft" disabled={processing || wait > 0} onClick={() => void another()}>
+              {later(`再找一个人讲${label}`)}
             </button>
           ) : null}
           {canRetry ? (
-            <>
-              <button className="btn primary big" disabled={processing} onClick={() => void run()}>
-                用这些照片再试一次
-              </button>
-              <button className="btn soft" disabled={processing} onClick={() => setPhase('staging')}>
-                回到准备页
-              </button>
-            </>
+            <button className="btn primary big" disabled={processing || wait > 0} onClick={() => void (ctx.current ? resume() : run())}>
+              {later('用这些照片再试一次')}
+            </button>
           ) : null}
-          <button className={`btn ${canRetry ? 'outline' : 'primary big'}`} disabled={processing} onClick={() => cameraRef.current?.click()}>
+          {canBack ? (
+            <button
+              className="btn soft"
+              disabled={processing}
+              onClick={() => {
+                setStageMsg('')
+                setPhase('staging')
+              }}
+            >
+              回到准备页
+            </button>
+          ) : null}
+          <button className={`btn ${canRetry || canContinue ? 'outline' : 'primary big'}`} disabled={processing} onClick={() => cameraRef.current?.click()}>
             <Icon name="camera" />
             {processing ? '在收照片……' : phase === 'idle' ? '拍一样东西' : canRetry ? '换一张拍' : '再拍一样'}
           </button>
@@ -539,7 +677,7 @@ export function ScanFlow({ cards, health, ready, unsaved, onFlush, onSave, onUpd
         </div>
       ) : null}
 
-      {sharing && card ? <ShareSheet card={card} onClose={() => setSharing(false)} /> : null}
+      {sharing && shown ? <ShareSheet card={shown} onClose={() => setSharing(false)} returnTo={shareBtn} /> : null}
 
       {phase === 'idle' && cards.length ? <Recent cards={cards} onOpen={onOpen} onAll={onAll} /> : null}
 

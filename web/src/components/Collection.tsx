@@ -3,7 +3,32 @@ import { Kanshan } from './Kanshan.tsx'
 import { pad3, Stamp } from './Art.tsx'
 
 /** The 图鉴 as a stamp album: newest first, gold ones catch the eye. */
-export function Collection({ cards, onOpen }: { cards: SavedCard[]; onOpen: (id: string) => void }) {
+interface Props {
+  cards: SavedCard[]
+  loaded: 'loading' | 'ok' | 'failed' // could the stored 图鉴 be read (复核 R06)
+  onReload: () => void
+  onOpen: (id: string) => void
+}
+
+export function Collection({ cards, loaded, onReload, onOpen }: Props) {
+  // not read yet / could not be read: never say "empty" then; cards from this session (in memory) still show below
+  const failedNote =
+    loaded === 'failed' ? (
+      <div className="unsaved-note" role="status">
+        <p>{cards.length ? '图鉴暂时没读全：下面只是这次新收的，之前的卡还在这台设备上。' : '之前收的卡还在这台设备上，只是这次没读到。'}</p>
+        <button className="btn ghost small" onClick={onReload}>
+          再读一次
+        </button>
+      </div>
+    ) : null
+  if (!cards.length && loaded !== 'ok') {
+    return (
+      <section className="collection empty">
+        {loaded === 'loading' ? <Kanshan mood="idle" say="在翻图鉴……" /> : <Kanshan mood="sleepy" say="图鉴暂时没读出来。" />}
+        {failedNote}
+      </section>
+    )
+  }
   if (!cards.length) {
     return (
       <section className="collection empty">
@@ -20,6 +45,7 @@ export function Collection({ cards, onOpen }: { cards: SavedCard[]; onOpen: (id:
   const gold = cards.filter((c) => rarity(c.story.votes).key === 'gold').length
   return (
     <section className="collection">
+      {failedNote}
       <p className="count">
         已收集 <b>{thingsCount(cards)}</b> 件东西，<b>{cards.length}</b> 个陌生人的故事
         {gold ? (
