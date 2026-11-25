@@ -291,31 +291,32 @@ export function ScanFlow({ cards, health, ready, unsaved, onFlush, onSave, onUpd
   }
 
   /**
-   * Run the tiered search on from where it got to: the exact layer until it is searched through, then the one step
-   * back. `quota`: batches this call may run, per layer and in all. Ends with a story, at the budget with more left
-   * ('budget': the user may continue), or with everything searched ('done'). A layer past MAX_LAYER_BATCHES counts
-   * as searched through.
+   * Run the tiered search on from where it got to. `quota`: batches this call may run, per layer and in all.
+   * The exact layer goes first whenever it has more and quota; once it is searched through, or its quota for this call
+   * is spent, the search steps back (user's call 2026-11-25: a labelled 咖啡 card beats a stop — the card says what it
+   * is, so stepping back before the exact layer is done claims nothing false). Ends with a story, at the budget with
+   * more left ('budget': 「继续找找」 goes on, exact layer first), or with everything searched ('done'). A layer past
+   * MAX_LAYER_BATCHES counts as searched through.
    */
   async function hunt(c: ScanCtx, quota: { exact: number; wider: number; total: number }, early?: ReturnType<typeof api.candidates>): Promise<Hunt> {
+    const open = (L?: Layer) => !!L && L.names.length > 0 && L.batches < MAX_LAYER_BATCHES
     for (;;) {
-      const k = c.layers.length - 1
-      const L = c.layers[k]
-      if (!L.names.length || L.batches >= MAX_LAYER_BATCHES) {
-        if (k === 0 && c.wider) {
-          // one step back, said out loud: nobody wrote about 生椰拿铁 here → stories about 咖啡; a replica → its prototype.
-          // Its own judged set: a story rejected for the photo may fit its prototype; the 图鉴's stories stay excluded.
+      const [exact, wider] = c.layers
+      const k = quota.total <= 0 ? -1 : open(exact) && quota.exact > 0 ? 0 : open(wider) && quota.wider > 0 ? 1 : -1
+      if (k < 0) {
+        if (!wider && c.wider && quota.total > 0 && quota.wider > 0) {
+          // one step back, said out loud: 生椰拿铁 → stories about 咖啡; a replica → its prototype. Its own judged set:
+          // a story rejected for the photo may fit its prototype; the 图鉴's stories stay excluded.
           c.layers.push(layerOf([c.wider.topic], c.wider))
-          setRetrying(false)
-          setStepBack(c.wider)
           continue
         }
-        return 'done'
+        return open(exact) || open(wider) ? 'budget' : 'done'
       }
-      const key = k ? 'wider' : 'exact'
-      if (quota.total <= 0 || quota[key] <= 0) return 'budget'
+      const L = c.layers[k]
       quota.total--
-      quota[key]--
-      if (L.batches && !k) setRetrying(true)
+      quota[k ? 'wider' : 'exact']--
+      setStepBack(k ? c.wider : undefined)
+      setRetrying(!k && L.batches > 0)
       const r = await step(c, L, early)
       early = undefined
       if (r) return { result: r, layer: k }
@@ -326,16 +327,23 @@ export function ScanFlow({ cards, health, ready, unsaved, onFlush, onSave, onUpd
   async function finish(c: ScanCtx, out: Hunt) {
     if (typeof out === 'object') return await presentCard(out.result, c, out.layer)
     const id = c.ident
-    const L = c.layers.at(-1)!
-    const topic = L.match && L.match.kind !== 'exact' ? L.match.topic : id.label
     const take = id.take ? ` ${id.take}` : ''
     const fallbackQuestion = id.media ? `你和${id.label}有什么故事吗？` : `你的${id.label}有什么故事吗？`
     const name = id.media === 'song' ? `《${id.label}》` : id.label
-    const wider = c.layers[1]?.match
+    const [exact, widerLayer] = c.layers
+    const wider = widerLayer?.match
+    const more = (L?: Layer) => !!L && L.names.length > 0 && L.batches < MAX_LAYER_BATCHES
+    const song = id.media === 'song' ? take : ''
     // 'budget': not everything was read, so it must not say nobody wrote about it (复核 R01)
     const nobody =
       out === 'budget'
-        ? `这次先翻到这儿，讲${L === c.layers[0] ? name : topic}的还有一些没看完。${id.media === 'song' ? take : ''}`
+        ? more(exact)
+          ? !wider
+            ? `这次先翻到这儿，讲${name}的还有一些没看完。${song}`
+            : more(widerLayer)
+              ? `这次先翻到这儿，讲${name}和${wider.topic}的都还有一些没看完。${song}`
+              : `这次先翻到这儿：讲${name}的还有一些没看完，退一步找${wider.topic}也没挑到合适的。${song}`
+          : `这次没找到讲${name}的亲身经历，讲${wider?.topic ?? name}的还有一些没看完。${song}`
         : id.media === 'song'
           ? wider?.kind === 'similar'
             ? `这次没找到讲${name}的亲身经历，相似的${wider.topic}也没挑到合适的。${take}`

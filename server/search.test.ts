@@ -208,21 +208,27 @@ test('a subscriber can leave, last subscriber cancels queued and in-flight work,
   assert.deepEqual(calls, ['shared', 'held', 'queued'])
 })
 
-test('partial success survives, empty plus error fails, errors are not cached, surplus is tracked', async t => {
+test('partial success survives, empty plus error is an empty partial batch, all errors fail, errors are not cached, surplus is tracked', async t => {
   let calls = 0
   let good: unknown[] = [item(4)]
   let invalid = true
+  let allFail = false
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     calls++
     const q = new URL(url).searchParams.get('Query')!
-    return invalid && q.startsWith('关于') ? Response.json({}) : response(good)
+    return allFail || (invalid && q.startsWith('关于')) ? Response.json({}) : response(good)
   })
   const partial = await findCandidates(['一', '一'], [])
   assert.equal(partial.partial, true)
   assert.deepEqual(partial.attemptedNames, ['一'])
   assert.equal(partial.candidates.length, 1)
   good = []
-  await assertCode(findCandidates(['二'], []), 'upstream_invalid')
+  // one query answered (nothing), the other failed: not an error, an empty partial batch that keeps the name (2026-11-25)
+  const empty = await findCandidates(['二'], [])
+  assert.deepEqual([empty.candidates.length, empty.partial, empty.continueNames], [0, true, ['二']])
+  allFail = true // nothing came back at all: that is still an error
+  await assertCode(findCandidates(['三'], []), 'upstream_invalid')
+  allFail = false
   invalid = false
   const before = calls
   assert.equal((await findCandidates(['二'], [])).partial, false)

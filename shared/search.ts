@@ -2,7 +2,11 @@
 // (scripts/eval-scan.ts) so both stop, continue and step back the same way (复核 R01, 2026-11-25). Dependency-free.
 import type { SearchMeta } from './types.ts'
 
-/** Batches a scan runs on its own in each layer before it stops and offers 「继续找找」. */
+/**
+ * Batches a scan runs on its own in each layer before it stops and offers 「继续找找」. After the exact layer's batches
+ * the search steps back even if that layer has more (user's call 2026-11-25: the card says it stepped back, so this
+ * claims nothing false); 「继续找找」 then goes on with the exact layer first.
+ */
 export const AUTO_BATCHES = { exact: 2, wider: 1 } as const
 /** Batches one 「继续找找」 press may run (it may finish the exact layer and step back within them). */
 export const CONTINUE_BATCHES = 2

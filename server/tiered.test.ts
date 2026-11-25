@@ -197,14 +197,13 @@ const photo = (label: string, expansion?: SearchPlan['expansion']): IdentifyResu
   kind: 'object', media: '', label, scene: '', memo: '', remark: '', queryNames: [label], searchPlan: { exactNames: [label], expansion },
 })
 
-test('precise aliases and surplus use at most two exact batches; budget exhaustion cannot trigger expansion', async t => {
+test('precise aliases and surplus use at most two exact batches; then one step back even with exact surplus (2026-11-25)', async t => {
   let queryCalls = 0
   const judged: string[][] = []
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     const q = new URL(url).searchParams.get('Query')
     if (q) {
       queryCalls++
-      assert.ok(!q.includes('上位词'))
       const offset = (q.includes('别名') ? 100 : 0) + (q.startsWith('关于') ? 0 : 10)
       return Response.json({ Code: 0, Data: { Items: Array.from({ length: 10 }, (_, i) => ({
         Url: sample(offset + i).url, Title: '标题' + (offset + i), ContentText: sample().text,
@@ -218,14 +217,15 @@ test('precise aliases and surplus use at most two exact batches; budget exhausti
   const id = photo('有余量', { kind: 'category', name: '上位词' })
   id.searchPlan!.exactNames.push('同物别名')
   const scan = await evaluateScan(id)
-  assert.deepEqual(scan.batches.map(b => b.names), [['有余量'], ['有余量', '同物别名']])
-  assert.deepEqual(scan.batches.map(b => b.count), [16, 16])
+  assert.deepEqual(scan.batches.map(b => b.names), [['有余量'], ['有余量', '同物别名'], ['上位词']])
+  assert.deepEqual(scan.batches.map(b => b.match?.kind), ['exact', 'exact', 'category'])
+  assert.deepEqual(scan.batches.slice(0, 2).map(b => b.count), [16, 16])
   assert.equal(scan.stop, 'batch-limit')
-  assert.equal(queryCalls, 4)
-  assert.equal(new Set(judged.flat()).size, 32)
+  assert.equal(queryCalls, 6)
+  assert.equal(new Set(judged.slice(0, 2).flat()).size, 32)
 })
 
-test('exact first, one separate expansion, same URL may qualify at the new layer, partial misses stop', async t => {
+test('exact first, one separate expansion, same URL may qualify at the new layer, partial misses are searched again', async t => {
   const origin = sample(12)
   let selected = false, partial = false
   const queries: string[] = []
@@ -264,8 +264,11 @@ test('exact first, one separate expansion, same URL may qualify at the new layer
   assert.equal(collected.stop, 'complete')
   partial = true
   const incomplete = await evaluateScan(photo('部分成功', { kind: 'category', name: '咖啡' }))
-  assert.equal(incomplete.stop, 'partial')
-  assert.equal(incomplete.batches.length, 1)
+  // the failed query is tried again within the exact budget (the retry finds only judged candidates: an empty partial
+  // batch, not an error), then one step back, where the same story qualifies for 咖啡 (2026-11-25)
+  assert.deepEqual(incomplete.batches.map(b => [b.match?.kind, b.partial, b.count]), [['exact', true, 1], ['exact', true, 0], ['category', false, 1]]) // 关于咖啡 is cached from the cases above
+  assert.deepEqual(incomplete.result?.match, { kind: 'category', topic: '咖啡' })
+  assert.equal(incomplete.stop, 'complete')
   selected = true
   const partialHit = await evaluateScan(photo('部分成功也出卡'))
   assert.equal(partialHit.result?.story?.url, origin.url)

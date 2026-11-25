@@ -110,6 +110,7 @@ export async function findCandidates(names: string[], exclude: string[], time: R
   const out: Candidate[] = []
   const queries: string[] = []
   const failures: unknown[] = []
+  let answered = 0 // queries that came back, even if everything they found was excluded
   let usedName = names[0] ?? ''
   const attemptedNames: string[] = []
   for (const name of planned) {
@@ -128,7 +129,10 @@ export async function findCandidates(names: string[], exclude: string[], time: R
       const results = await Promise.allSettled(qs.map(q => searchZhihu(q, time)))
       batch = []
       for (const result of results) {
-        if (result.status === 'fulfilled') batch.push(...result.value)
+        if (result.status === 'fulfilled') {
+          answered++
+          batch.push(...result.value)
+        }
         else {
           failures.push(result.reason)
           pending.add(name)
@@ -136,6 +140,7 @@ export async function findCandidates(names: string[], exclude: string[], time: R
       }
     } else {
       queries.push(`（离线样本）${name}`)
+      answered++
       batch = fixtureCandidates(name).map(prepareCandidate).filter((c): c is Candidate => c !== null)
     }
     for (const c of batch) {
@@ -147,7 +152,9 @@ export async function findCandidates(names: string[], exclude: string[], time: R
     if (out.length >= ENOUGH) break
   }
   time.signal?.throwIfAborted()
-  if (!out.length && failures.length) throw failures[0]
+  // Only a search where nothing came back is an error. Retrying a partly failed name can bring back only candidates
+  // already judged while the failed query fails again: that is an empty, partial batch (continueNames keeps the name).
+  if (!answered && failures.length) throw failures[0]
   // Round-5 labels: answers 72% usable / 3% fiction; articles 40% usable / 19% fiction. Answers first.
   const ordered = [...out.filter((c) => c.contentType === 'Answer'), ...out.filter((c) => c.contentType !== 'Answer')]
   for (const c of ordered.slice(MAX_TO_JUDGE)) pending.add(sourceName.get(c.id)!)

@@ -27,13 +27,16 @@ export async function evaluateScan(id: IdentifyResult, collected: string[] = [])
     return found
   }
 
-  type Stop = 'complete' | 'partial' | 'batch-limit'
+  // Same rules as the page (web/src/components/ScanFlow.tsx `hunt`, 2026-11-25): a partly failed batch is searched
+  // again within the budget (its names come back in continueNames); the exact layer gets AUTO_BATCHES.exact, then the
+  // search steps back even if the exact layer has more (the card says it stepped back). 'batch-limit' = some layer
+  // still had more when the automatic budget ran out (the page offers 「继续找找」).
+  type Stop = 'complete' | 'batch-limit'
   let stop: Stop = 'complete'
   async function layer(names: string[], match: StoryMatch, limit: number): Promise<Stop> {
     for (let i = 0; i < limit && names.length; i++) {
       const found = await batch(names, match)
       if (result?.story) return 'complete'
-      if (found.partial) return 'partial'
       names = continueNames(found, names)
     }
     return names.length ? 'batch-limit' : 'complete'
@@ -42,10 +45,12 @@ export async function evaluateScan(id: IdentifyResult, collected: string[] = [])
   if (id.kind === 'object' && plan) {
     stop = await layer(plan.exactNames, { kind: 'exact', topic: id.label }, AUTO_BATCHES.exact)
     const wider = plan.expansion
-    if (!result?.story && stop === 'complete' && wider && (wider.kind === 'similar' ? id.media === 'song' : !id.media)) {
+    if (!result?.story && wider && (wider.kind === 'similar' ? id.media === 'song' : !id.media)) {
       // Rejudge exact-layer misses against the new topic. Collected stories stay excluded.
       seen.clear()
-      stop = await layer([wider.name], { kind: wider.kind, topic: wider.name }, AUTO_BATCHES.wider)
+      const widerStop = await layer([wider.name], { kind: wider.kind, topic: wider.name }, AUTO_BATCHES.wider)
+      if (!result?.story && widerStop === 'batch-limit') stop = 'batch-limit'
+      if (result?.story) stop = 'complete'
     }
   } else if (id.kind === 'object') {
     await batch(id.queryNames)

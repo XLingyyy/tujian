@@ -170,7 +170,7 @@ test('HTTP similar lookup uses qualified and bare names, judges only the suggest
   assert.equal(modelCalls, 2)
 })
 
-test('evaluation searches similar only after a complete exact miss, and stops on an exact hit or partial miss', async t => {
+test('evaluation searches similar after an exact miss, stops on an exact hit, and searches a partial miss again', async t => {
   const text = (n: string) => `我第一次听《${n}》的时候，刚和朋友一起走到学校门口。`.repeat(3)
   const suggested = '路口的灯'
   const alternative = { kind: 'similar' as const, name: `乙的《${suggested}》` }
@@ -192,11 +192,12 @@ test('evaluation searches similar only after a complete exact miss, and stops on
     const names = [`甲的《${name}》`, `《${name}》`]
     const r = await evaluateScan({ kind: 'object', label: name, media: 'song', scene: '', remark: '', memo: '',
       queryNames: names, searchPlan: { exactNames: names, expansion: alternative } })
-    assert.deepEqual(r.batches.map(b => b.match?.kind), name === title ? ['exact', 'similar'] : ['exact'])
     if (name === '未查完') {
-      assert.equal(r.stop, 'partial')
-      assert.equal(r.result?.story, null)
+      // a partly failed exact batch is searched again within the budget, then the search steps back (2026-11-25)
+      assert.deepEqual(r.batches.map(b => [b.match?.kind, b.partial]), [['exact', true], ['exact', true], ['similar', false]])
+      assert.equal(r.result?.match?.kind, 'similar')
     } else {
+      assert.deepEqual(r.batches.map(b => b.match?.kind), name === title ? ['exact', 'similar'] : ['exact'])
       assert.equal(r.result?.match?.kind, hit ? 'exact' : 'similar')
       assert.ok(r.continuous)
     }
