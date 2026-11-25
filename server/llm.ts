@@ -71,6 +71,9 @@ export async function chatJson<T>(
         // status and the provider's error only (no prompt, no key): enough to tell a block, a bad model id or an outage
         const e = data?.error as { code?: unknown; type?: unknown; message?: unknown } | undefined
         console.warn(`[llm] ${model} HTTP ${res.status} ${String(e?.code ?? '')} ${String(e?.type ?? '')} ${String(e?.message ?? (typeof content === 'string' ? '' : 'no content')).slice(0, 160)}`)
+        // who answered (OpenRouter's Cloudflare edge or something on the way): response headers that carry no secrets
+        const h = (k: string) => res.headers.get(k) ?? '-'
+        console.warn(`[llm] answered by url=${res.url} server=${h('server')} cf-ray=${h('cf-ray')} via=${h('via')} content-type=${h('content-type')} x-cache=${h('x-cache')}`)
         throw new ApiError('upstream_invalid')
       }
       const u = data?.usage
