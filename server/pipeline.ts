@@ -47,7 +47,11 @@ function tieredNames(raw: IdentifyRaw, media: Media, title: string, artist: stri
   const expand = !media && expansion?.kind === allowedKind && expansionName && expansionName !== label
   const names = [label, ...aliases]
   const exactNames = [...new Set(names.filter(n => n && !(expand && n === expansionName)))].slice(0, 2)
-  const searchPlan: SearchPlan = { exactNames, ...(expand && { expansion: { kind: allowedKind, name: expansionName } }) }
+  const searchPlan: SearchPlan = { exactNames }
+  if (expand) {
+    const protoPlace = expansion.kind === 'prototype' && clip(expansion.protoPlace, TITLE_MAX)
+    searchPlan.expansion = { kind: expansion.kind, name: expansionName, ...(protoPlace && { protoPlace }) }
+  }
   return { label, queryNames: exactNames, searchPlan }
 }
 
@@ -173,6 +177,29 @@ interface PickRaw {
   excerpt?: string
   note?: string
   question?: string
+  protoPlace?: unknown
+}
+
+const prototypeFallback = '拍这张照片时，你是路过这里，还是专程来的？'
+
+function prototypeQuestion(raw: PickRaw, label: string, topic: string): string {
+  const normalize = (s: string) => s.normalize('NFKC').toLowerCase().replace(/\s+/gu, '')
+  const place = normalize(clip(raw.protoPlace, TITLE_MAX)).replace(/(.)市$/u, '$1')
+  const question = raw.question?.trim()
+  if (!question || question.length > 40 || !place || /^(?:未知|不详|不确定|unknown)$/u.test(place)) return prototypeFallback
+
+  const original = normalize(topic)
+  const blocked = [place, original]
+  if (original.startsWith(place) && original.length > place.length) blocked.push(original.slice(place.length))
+  const localName = normalize(label)
+  // A venue may be mentioned without its building suffix (澳门巴黎人酒店 → 澳门巴黎人).
+  // Mask each complete local mention, leaving a separate 巴黎 in the same question visible.
+  const shortName = localName.replace(/(?:酒店|铁塔|塔楼|钟楼)$/u, '')
+  let remaining = normalize(question)
+  for (const name of [localName, shortName]) {
+    if (name && !blocked.includes(name)) remaining = remaining.replaceAll(name, '\0')
+  }
+  return blocked.some(term => term && remaining.includes(term)) ? prototypeFallback : question
 }
 
 // The note prompt bans these, but the flash model slips on ~1 in 5 (2026-11-18 evals). Usually the slip
@@ -216,7 +243,8 @@ export async function pick(label: string, names: string[], candidates: Candidate
   const matchField = match ? { match } : {}
   const topic = match?.topic ?? label
   const similar = match?.kind === 'similar' ? parseSongName(topic, label) : undefined
-  const fallbackQuestion = similar ? `你最早在哪儿听到《${label}》的？` : media ? `你和${label}有什么故事吗？` : `你的${label}有什么故事吗？`
+  const fallbackQuestion = match?.kind === 'prototype' ? prototypeFallback
+    : similar ? `你最早在哪儿听到《${label}》的？` : media ? `你和${label}有什么故事吗？` : `你的${label}有什么故事吗？`
   // The model alone matched "没有人心疼我" to a story about someone saying "你好让人心疼".
   if (media === 'song' && (similar || names.some(n => n.includes(`《${label}》`)))) {
     candidates = candidates.filter(c => mentionsSong(c, similar?.title ?? label))
@@ -225,7 +253,7 @@ export async function pick(label: string, names: string[], candidates: Candidate
     return { ...matchField, story: null, note: `这次没找到有人讲过${topic}的故事。`, question: fallbackQuestion, checked: 0 }
   }
   if (!llmLive()) {
-    return { ...mockPick(label, names, candidates, match), ...(similar && { question: fallbackQuestion }), ...matchField }
+    return { ...mockPick(label, names, candidates, match), ...((similar || match?.kind === 'prototype') && { question: fallbackQuestion }), ...matchField }
   }
 
   const artist = media === 'song' ? names[0]?.match(/^(.+)的《(.+)》$/)?.[1] : undefined
@@ -253,8 +281,9 @@ export async function pick(label: string, names: string[], candidates: Candidate
   const consistent = !!verdict && verdict.usable === true && verdict.type === 'E'
   const note = clip(r.note, 60)
   const asked = clip(r.question, 40)
-  const question = similar && (!asked.includes(`《${label}》`) || asked.includes(similar.title) || !/[？?]$/.test(asked))
-    ? fallbackQuestion : asked || fallbackQuestion
+  const question = match?.kind === 'prototype' ? prototypeQuestion(r, label, topic)
+    : similar && (!asked.includes(`《${label}》`) || asked.includes(similar.title) || !/[？?]$/.test(asked))
+      ? fallbackQuestion : asked || fallbackQuestion
   if (!chosen || !consistent) {
     if (chosen) console.warn(`[pick] chosen ${chosenId} contradicts its verdict ${JSON.stringify(verdict)}; dropped`)
     return { ...matchField, story: null, note: `这次没找到有人讲过${topic}的亲身经历。`, question, checked: candidates.length }

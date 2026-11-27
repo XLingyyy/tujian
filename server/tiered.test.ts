@@ -19,16 +19,17 @@ test('negotiated identification keeps actual landmark, precise aliases, singer, 
   let raw: object = {}
   t.mock.method(globalThis, 'fetch', async () => modelResponse(JSON.stringify(raw)))
   const landmark = '澳门巴黎人酒店埃菲尔铁塔'
-  raw = { kind: 'object', landmark, queryNames: ['澳门巴黎人铁塔', '埃菲尔铁塔'], expansion: { kind: 'prototype', name: '埃菲尔铁塔' } }
+  const expansion = { kind: 'prototype', name: '埃菲尔铁塔', protoPlace: '巴黎' }
+  raw = { kind: 'object', landmark, queryNames: ['澳门巴黎人铁塔', '埃菲尔铁塔'], expansion }
   const id = await post('identify', { image, matchMode: mode })
   assert.equal(id.label, landmark)
-  assert.deepEqual(id.searchPlan, { exactNames: [landmark, '澳门巴黎人铁塔'], expansion: { kind: 'prototype', name: '埃菲尔铁塔' } })
+  assert.deepEqual(id.searchPlan, { exactNames: [landmark, '澳门巴黎人铁塔'], expansion })
   const old = await post('identify', { image })
   assert.equal(old.label, landmark.slice(0, 8))
   assert.ok(!('searchPlan' in old))
   raw = { kind: 'object', landmark, queryNames: [landmark], expansion: { kind: 'category', name: '铁塔' } }
   assert.deepEqual((await post('identify', { image, matchMode: mode })).searchPlan, { exactNames: [landmark] })
-  raw = { kind: 'object', queryNames: ['生椰拿铁', '咖啡'], expansion: { kind: 'category', name: '咖啡' } }
+  raw = { kind: 'object', queryNames: ['生椰拿铁', '咖啡'], expansion: { kind: 'category', name: '咖啡', protoPlace: '巴黎' } }
   assert.deepEqual((await post('identify', { image, matchMode: mode })).searchPlan,
     { exactNames: ['生椰拿铁'], expansion: { kind: 'category', name: '咖啡' } })
   raw = { kind: 'object', media: 'song', title: '同名', artist: '甲', queryNames: ['歌曲'], expansion: { kind: 'category', name: '音乐' } }
@@ -93,6 +94,42 @@ test('HTTP pick validates layer, keeps match for a miss, and omits it for a lega
   assert.ok(!('match' in await post('pick', body)))
 })
 
+test('HTTP pick keeps prototype questions about the photographed site for both recognition labels', async t => {
+  const candidate = sample()
+  const topic = '埃菲尔铁塔'
+  const match = { kind: 'prototype', topic }
+  const fallback = '拍这张照片时，你是路过这里，还是专程来的？'
+  let question = '', protoPlace: unknown = '巴黎'
+  t.mock.method(globalThis, 'fetch', async () => modelResponse(JSON.stringify({
+    chosen: 'c1', verdicts: [{ id: 'c1', type: 'E', usable: true }], excerpt: candidate.text, note: '', question, protoPlace,
+  })))
+  for (const label of ['澳门巴黎人酒店', '澳门巴黎人铁塔']) {
+    const body = { label, names: [label], candidates: [candidate], match }
+    const safe = ['你身后这座铁塔，是路过还是专程来的？', '你是在澳门巴黎人这边拍的吗？', `你是什么时候到${label}的？`]
+    const unsafe = ['你是在巴黎哪里拍到这座铁塔的？', '你去巴黎时是几月？', '埃菲尔铁塔你去过几次？',
+      `拍完${label}，你又去了巴黎吗？`, '从澳门巴黎人到埃菲尔铁塔要多久？']
+    for (question of [...unsafe, ...safe]) {
+      const card = await post('pick', body)
+      assert.equal(card.story.url, candidate.url)
+      assert.equal(card.question, safe.includes(question) ? question : fallback, label + ' / ' + question)
+      assert.deepEqual(card.match, match)
+      assert.ok(!('protoPlace' in card))
+    }
+    question = '你去巴黎时是几月？'
+    for (const other of [undefined, { kind: 'exact', topic: label }, { kind: 'category', topic: '建筑' }]) {
+      assert.equal((await post('pick', { ...body, match: other })).question, question)
+    }
+  }
+  const body = { label: '仿建钟楼', names: ['仿建钟楼'], candidates: [candidate], match: { kind: 'prototype', topic: '大本钟' } }
+  question = '你在伦敦待了几天？'
+  for (protoPlace of ['伦敦', '', undefined, 7]) {
+    assert.equal((await post('pick', body)).question, fallback)
+  }
+  protoPlace = '伦敦'
+  question = '拍钟楼时你和谁在一起？'
+  assert.equal((await post('pick', body)).question, question)
+})
+
 test('tiered HTTP scan can pick another prototype story and retains the photographed location on the card', async t => {
   const label = '澳门巴黎人塔楼', topic = '巴黎埃菲尔铁塔'
   const match = { kind: 'prototype', topic }
@@ -106,9 +143,9 @@ test('tiered HTTP scan can pick another prototype story and retains the photogra
     if (Array.isArray(user.content)) return modelResponse(JSON.stringify({
       kind: 'object', landmark: label, expansion: { kind: 'prototype', name: topic },
     }))
-    assert.ok(system.content.includes('原型地标「' + topic + '」') && system.content.includes('拍的这件' + label))
+    assert.ok(system.content.includes('原型地标「' + topic + '」') && system.content.includes('「' + label + '」当地的这座建筑'))
     return modelResponse(JSON.stringify({ chosen: 'c1', verdicts: [{ id: 'c1', type: 'E', usable: true }],
-      excerpt: rows[0].text, note: '休息时喝了一口水。', question: '和谁一起过来的？', mood: '平常' }))
+      excerpt: rows[0].text, note: '休息时喝了一口水。', question: '和谁一起过来的？', mood: '平常', protoPlace: '巴黎' }))
   })
   const id = await post('identify', { image, matchMode: mode })
   const exact = await post('candidates', { names: id.searchPlan.exactNames, matchMode: mode })
@@ -166,6 +203,8 @@ test('prompt keeps privacy, main-photo granularity, fiction and travel counterex
   const multi = identifyMessages([image, image], '', mode)[0].content as string
   assert.match(multi, /仍叫马克杯/)
   assert.match(multi, /任何一张里有证件/)
+  assert.match(multi, /"protoPlace":"巴黎"/)
+  assert.doesNotMatch(single, /protoPlace/)
   const prompt = (media: Media, match?: StoryMatch) =>
     pickMessages('照片主体', [], '', media, '歌手甲', '', match)[0].content
   const exact = prompt('song', { kind: 'exact', topic: '歌名' })
@@ -178,6 +217,9 @@ test('prompt keeps privacy, main-photo granularity, fiction and travel counterex
   const proto = prompt('', { kind: 'prototype', topic: '埃菲尔铁塔' })
   assert.match(proto, /本批只核对原型地标「埃菲尔铁塔」/)
   assert.match(proto, /提问只问照片主体/)
+  assert.match(proto, /用户不一定去过那里/)
+  assert.match(proto, /"protoPlace":""/)
+  assert.doesNotMatch(exact, /protoPlace/)
 })
 
 test('exact media keeps first-person listening, playing and viewing, and requires the same work', () => {

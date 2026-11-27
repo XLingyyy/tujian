@@ -26,7 +26,8 @@ export interface StoryMatch {
 }
 export interface SearchPlan {
   exactNames: string[]
-  expansion?: { kind: Exclude<StoryMatch['kind'], 'exact'>; name: string }
+  expansion?: { kind: 'category' | 'similar'; name: string }
+    | { kind: 'prototype'; name: string; protoPlace?: string } // 原型所在城市或地区，供核对提问，不展示
 }
 export interface SearchMeta {
   attemptedNames: string[]
