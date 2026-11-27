@@ -1,7 +1,7 @@
 import { Icon } from './Art.tsx'
 
 export interface Shot {
-  big: string // sent to identify (<=1024px JPEG)
+  big: string // sent to identify (<=768px JPEG)
   thumb: string // kept on the card (<=480px JPEG)
 }
 

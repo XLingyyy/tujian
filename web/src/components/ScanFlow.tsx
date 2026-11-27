@@ -67,6 +67,8 @@ interface ScanCtx {
   authors: Set<string> // their (non-empty) authors: "再找一个人" means another person, not another answer by the same one
 }
 
+/** Long side of the photo sent to identify (the card keeps its own 480px thumb). */
+const IDENTIFY_PX = 768
 /** One /api/pick call judges at most this many (the server accepts 20; the prompt was tuned on 16). */
 const PICK_BATCH = 16
 /** A scan usually takes ~10 s; past this, 刘看山 says it is taking a while (design spec: loading feedback). */
@@ -177,8 +179,10 @@ export function ScanFlow({ cards, health, ready, unsaved, onFlush, onSave, onUpd
     const was = { phase, card }
     setProcessing(true)
     try {
-      // a file counts only when both sizes came out (a big without a thumb is not a usable photo)
-      const made = await Promise.allSettled(picked.map(async (f) => ({ big: await toJpeg(f, 1024, 0.8), thumb: await toJpeg(f, 480, 0.72) })))
+      // a file counts only when both sizes came out (a big without a thumb is not a usable photo).
+      // `big` only goes to identify: 768px since 2026-11-27 — the model calls now cross a relay abroad where upload is
+      // the slow part; 768 is 37% smaller than 1024 and named 26/31 test photos the same (AGENTS.md 中转).
+      const made = await Promise.allSettled(picked.map(async (f) => ({ big: await toJpeg(f, IDENTIFY_PX, 0.8), thumb: await toJpeg(f, 480, 0.72) })))
       if (mine !== selection.current) return
       const ok = made.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []))
       const bad = made.length - ok.length

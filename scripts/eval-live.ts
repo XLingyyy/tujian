@@ -1,5 +1,5 @@
 // Run the real chain (identify -> Zhihu search -> pick) on a folder of photos, serially.
-// Photos should already be resized like the web app does (<=1024px JPEG).
+// Photos should already be resized like the web app does (<=768px JPEG since 2026-11-27).
 // Usage: npx tsx scripts/eval-live.ts <photoDir> [out.json] [--tiered]
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
