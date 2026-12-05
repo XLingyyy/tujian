@@ -10,6 +10,7 @@ const errors = {
   rate_limited: [429, '看山跑累了，过几分钟再来吧'],
   upstream_rate_limited: [429, '上游服务暂时限流，请稍后再试。'],
   zhihu_busy: [503, '知乎那边有点忙，等几秒再试'],
+  login_failed: [400, '知乎登录没成功，再试一次'],
   internal: [500, '出了点问题，再试一次'],
 } as const satisfies Record<ApiErrorCode, readonly [number, string]>
 

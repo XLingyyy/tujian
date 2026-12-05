@@ -121,10 +121,20 @@ export interface Health {
   llm: 'live' | 'mock'
   mockObjects: string[] // available fixture objects in mock mode
   models: { vision: string; text: string } // model ids in use (not secret; lets us check the console settings)
+  oauth?: { authorizeUrl: string } // present only when 知乎登录 is configured (2026-12-05)
+}
+
+/** The signed-in Zhihu user's public profile; kept on the device only. The OAuth token never leaves the server. */
+export interface ZhihuUser {
+  id: string // hash_id
+  name: string
+  avatar: string // https URL or ''
+  headline: string
 }
 
 export type ApiErrorCode = 'server_busy' | 'budget_exhausted' | 'service_unavailable' | 'upstream_timeout'
   | 'upstream_invalid' | 'invalid_request' | 'rate_limited' | 'zhihu_busy' | 'internal'
+  | 'login_failed' // Zhihu refused the authorization code or the profile read (2026-12-05)
   | 'upstream_rate_limited' // a model / Zhihu HTTP 429 not covered by a business code (复核 R08); comes with retryAfterSeconds
 
 export type ApiResponse<T> = ({ ok: true } & T) | { ok: false; error: string; code?: string; retryAfterSeconds?: number }

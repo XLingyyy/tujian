@@ -45,6 +45,11 @@ export const config = {
   visionModel: env('VISION_MODEL', 'bytedance-seed/seed-2.0-mini'),
   textModel: env('TEXT_MODEL', 'deepseek/deepseek-v4.1-flash-1017'),
   reasoning: env('LLM_REASONING', 'off'),
+  // 知乎 OAuth (optional login, 2026-12-05). The app key is a secret: CloudBase console only. The redirect uri must equal
+  // the callback registered on the hackathon project page, character for character (the AiWorks page URL).
+  oauthAppId: env('ZHIHU_OAUTH_APP_ID'),
+  oauthAppKey: env('ZHIHU_OAUTH_APP_KEY'),
+  oauthRedirectUri: env('ZHIHU_OAUTH_REDIRECT_URI'),
 }
 
 export const zhihuLive = () => config.zhihuSecret.length > 0

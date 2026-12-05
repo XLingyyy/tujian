@@ -1,4 +1,4 @@
-import type { ApiResponse, Candidate, CandidateResult, ChatTurn, Health, IdentifyResult, MatchMode, Media, MemoryItem, PickResult, ReplyRequest, ReplyResult, StoryMatch } from '../../shared/types.ts'
+import type { ApiResponse, Candidate, CandidateResult, ChatTurn, Health, IdentifyResult, MatchMode, Media, MemoryItem, PickResult, ReplyRequest, ReplyResult, StoryMatch, ZhihuUser } from '../../shared/types.ts'
 
 /** The search protocol this page speaks: exact names first, then at most one step back (2026-11-24). */
 export const MATCH_MODE: MatchMode = 'tiered-v1'
@@ -67,7 +67,14 @@ async function probe(timeoutMs: number): Promise<Health | null> {
     const res = await fetch(API_BASE + '/api/health', { signal: ctrl.signal, cache: 'no-store' })
     if (!res.ok) return null
     const json: unknown = await res.json().catch(() => null)
-    return isHealth(json) ? { ...json, mockObjects: Array.isArray(json.mockObjects) ? json.mockObjects : [] } : null
+    if (!isHealth(json)) return null
+    const login = json.oauth?.authorizeUrl
+    return {
+      ...json,
+      mockObjects: Array.isArray(json.mockObjects) ? json.mockObjects : [],
+      // the login link becomes an href: only ever Zhihu's own authorize page
+      oauth: typeof login === 'string' && login.startsWith('https://openapi.zhihu.com/authorize?') ? { authorizeUrl: login } : undefined,
+    }
   } catch {
     return null
   } finally {
@@ -135,6 +142,8 @@ export const api = {
       ...(media && { media }),
       ...(match && { match }),
     } satisfies ReplyRequest),
+  /** 知乎登录: the code Zhihu redirected back with → the user's public profile (the token stays on the server). */
+  login: (code: string) => post<{ user: ZhihuUser }>('/api/auth/login', { code }, 25_000),
 }
 
 /** Codes after which the same request must wait: the server says how long (Retry-After). */

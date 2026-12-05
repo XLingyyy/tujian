@@ -184,6 +184,72 @@ svg {
   top: 30px;
   width: 64px;
 }
+/* 知乎登录 (optional): under the subtitle on the home page and the 图鉴 tab, out of the way during a scan */
+.account {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-height: 28px;
+  margin-top: 8px;
+  font-size: 13px;
+}
+.app:has(.scan-wrap:not([hidden]) .scan:not([data-phase='idle'])) .account {
+  display: none;
+}
+.account-login {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px 4px 5px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink); /* Zhihu blue is too dark on the night page; the 知 mark carries the brand */
+  font-size: 13px;
+  text-decoration: none;
+}
+.account-login:active {
+  filter: brightness(0.94);
+}
+.zhihu-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: var(--zhihu);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+}
+.account-avatar {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 1px solid var(--line);
+}
+.account-avatar-empty {
+  display: inline-grid;
+  place-items: center;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+}
+.account-name {
+  max-width: 12em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+}
+.account .link-btn {
+  padding: 2px 0;
+  font-size: 13px;
+}
 
 /* ---------- 刘看山 ---------- */
 .kanshan {

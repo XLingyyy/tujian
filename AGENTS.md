@@ -354,3 +354,16 @@ npx tsx scripts/eval-pick.ts # 用研究标注评测"挑故事"提示词（需�
 ## 研究依据
 
 `../research/zhihu_research_05.md`（命中率、限流、模型、展示规则）、`../research/prior_art_catalog.json`（往届 569 个作品，查重用 `../research/prior_art_scan.py`）。
+
+## 知乎登录（2026-12-05，Claude Code 实施，前后端一起）
+
+目的：黑客松「使用数」只认 OAuth 登录人数，并计入人气值。登录是可选的，不登录照常使用。
+
+- 流程：首页 / 图鉴页的「用知乎登录」跳到 `openapi.zhihu.com/authorize` → 知乎带 `?authorization_code=` 回到 AiWorks 网页（回调必须落在 AiWorks，CloudBase 默认域名整页打开有风险提醒）→ 前端立刻从地址栏去掉 code，`POST /api/auth/login {code}` → 后端（`server/auth.ts`）用 App Key 换 token、读一次 `/user`，只回 `{id: hash_id, name, avatar, headline}`。
+- **token 用完即弃**：不存、不记日志、不发给浏览器；服务端仍然无状态、无数据库。资料存在本机 IndexedDB（`web/src/auth.ts`，`zhihuUser.v1`），「退出」只是删掉本机这份。
+- `/api/health` 在三个变量都配齐时多返回 `oauth.authorizeUrl`（App ID 和回调不是密钥）；前端只接受 `https://openapi.zhihu.com/authorize?` 开头的链接。
+- `/api/auth/login` 计入 IP 限流，但不受 `LOOKUP_PAUSED` / `REQUIRE_LIVE` 影响。新错误码 `login_failed`（400）。
+- 环境变量：`ZHIHU_OAUTH_APP_ID`、`ZHIHU_OAUTH_APP_KEY`（密钥，只在控制台填）、`ZHIHU_OAUTH_REDIRECT_URI`（= 项目页登记的回调，`https://adh2yrd0cmti.aiworks.site/`）。
+- 协议依据知乎开放平台文档（接口表见 `../research/zhihu_research.md`）：回调参数按 `authorization_code` 读（兼容 `code`），不依赖 `state`；`uid` 可能超过 2^53，不读它，用 `hash_id`。**线上真机登录前，换 token 和读资料都只在假上游下测过。**
+- 测试：`server/auth.test.ts`（假上游：表单字段、token 和 App Key 不出现在响应里、失败路径、暂停时仍可登录）。另有浏览器回归（会话 scratchpad `oauth/login-test.mjs`，拦截登录接口）10/10：回调、去掉地址栏 code、刷新保持、退出、失败提示。
+- 上线（2026-12-05）：CloudBase 环境变量已配三项并部署新版本（`/api/health` 返回 `oauth`），AiWorks 已换新包（保留埋点脚本与 `_tmp/`，交付目录 `../aiworks-web-1205/`）。

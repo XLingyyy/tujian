@@ -2,7 +2,8 @@ import { serveStatic } from '@hono/node-server/serve-static'
 import type { HttpBindings } from '@hono/node-server'
 import { Hono, type Context } from 'hono'
 import { cors } from 'hono/cors'
-import type { CandidateResult, ChatTurn, Health, Media, MemoryItem, ReplyRequest, StoryMatch } from '../shared/types.ts'
+import type { CandidateResult, ChatTurn, Health, Media, MemoryItem, ReplyRequest, StoryMatch, ZhihuUser } from '../shared/types.ts'
+import { authorizeUrl, login, oauthLive } from './auth.ts'
 import { config, llmLive, zhihuLive } from './config.ts'
 import { fixtureObjects } from './fixtures.ts'
 import { MEDIA, TITLE_MAX, findCandidates, identify, pick, reply } from './pipeline.ts'
@@ -26,6 +27,11 @@ app.use('/api/*', async (c, next) => {
   if (c.req.method === 'GET' && c.req.path === '/api/health') return next()
   const ip = c.req.header('x-forwarded-for')?.split(',')[0].trim() || c.req.header('x-real-ip') || 'local'
   limiter.take(ip)
+  // signing in does not use the lookup budget or its upstreams: it stays available while lookups are paused
+  if (c.req.path === '/api/auth/login') {
+    c.set('time', { deadline: Date.now() + 15000, signal: c.req.raw.signal })
+    return next()
+  }
   if (config.paused || (config.requireLive && (!zhihuLive() || !llmLive()))) throw new ApiError('service_unavailable')
   const deadlineMs = c.req.path === '/api/candidates' ? config.searchDeadlineMs : config.modelDeadlineMs
   const time = { deadline: Date.now() + deadlineMs, signal: c.req.raw.signal }
@@ -136,8 +142,17 @@ const memoryOf = (x: unknown): MemoryItem[] =>
     : []
 
 app.get('/api/health', (c) =>
-  c.json<Health>({ zhihu: zhihuLive() ? 'live' : 'mock', llm: llmLive() ? 'live' : 'mock', mockObjects: llmLive() && zhihuLive() ? [] : fixtureObjects(), models: { vision: config.visionModel, text: config.textModel } }),
+  c.json<Health>({ zhihu: zhihuLive() ? 'live' : 'mock', llm: llmLive() ? 'live' : 'mock', mockObjects: llmLive() && zhihuLive() ? [] : fixtureObjects(), models: { vision: config.visionModel, text: config.textModel },
+    ...(oauthLive() && { oauth: { authorizeUrl: authorizeUrl() } }) }),
 )
+
+// 知乎登录: the page posts the authorization code it was redirected back with; it gets the public profile only.
+app.post('/api/auth/login', async (c) => {
+  const { code } = await readBody<{ code?: unknown }>(c)
+  if (typeof code !== 'string' || !/^[\x21-\x7e]{1,512}$/.test(code)) throw new ApiError('invalid_request', undefined, '知乎登录没成功，再试一次')
+  const user = await login(code, c.get('time'))
+  return c.json<{ ok: true; user: ZhihuUser }>({ ok: true, user })
+})
 
 app.post('/api/identify', async (c) => {
   const t = Date.now()

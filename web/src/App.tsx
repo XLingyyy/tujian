@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Health } from '../../shared/types.ts'
-import { ready } from './api.ts'
+import { api, failureOf, ready } from './api.ts'
+import { clearUser, loadUser, saveUser, takeCallbackCode } from './auth.ts'
+import { Account, type AuthState } from './components/Account.tsx'
 import { Icon, Sprig, Waves } from './components/Art.tsx'
 import { CardSheet } from './components/CardSheet.tsx'
 import { Collection } from './components/Collection.tsx'
@@ -23,6 +25,7 @@ export default function App() {
   // reading the 图鉴 can fail (IndexedDB blocked / transient): that is not an empty 图鉴 (复核 R06)
   const [loaded, setLoaded] = useState<'loading' | 'ok' | 'failed'>('loading')
   const commits = useRef(0) // bumped whenever a commit lands: a read that started earlier is older than what we hold
+  const [auth, setAuth] = useState<AuthState>({ kind: 'out' })
 
   /** Wake the API (cold start) and learn its mode; a scan awaits the same attempt. */
   const ensureReady = async () => {
@@ -46,8 +49,33 @@ export default function App() {
     setLoaded('ok')
   }
 
+  /** Back from Zhihu's authorize page with a code: swap it once; otherwise show whoever signed in on this device. */
+  const signIn = async () => {
+    const code = takeCallbackCode()
+    if (!code) {
+      const user = await loadUser()
+      if (user) setAuth((a) => (a.kind === 'out' ? { kind: 'in', user } : a))
+      return
+    }
+    setAuth({ kind: 'busy' })
+    await ensureReady() // the instance may be cold; the login call itself does not retry
+    try {
+      const { user } = await api.login(code)
+      await saveUser(user)
+      setAuth({ kind: 'in', user })
+    } catch (e) {
+      const f = failureOf(e, '知乎登录没成功，再试一次')
+      setAuth({ kind: 'failed', message: f.code === 'login_failed' ? '知乎登录没成功' : f.message })
+    }
+  }
+  const signOut = () => {
+    void clearUser()
+    setAuth({ kind: 'out' })
+  }
+
   useEffect(() => {
     void load()
+    void signIn()
     void ensureReady()
     // back from the background after a while: the instance may have gone cold, wake it before the next scan
     const onVisible = () => document.visibilityState === 'visible' && void ensureReady()
@@ -102,6 +130,7 @@ export default function App() {
         <Waves className="top-waves" rows={5} width={56} />
         <h1>万物图鉴</h1>
         <p className="top-sub">每样东西，都有人记得</p>
+        <Account auth={auth} authorizeUrl={health?.oauth?.authorizeUrl} onLogout={signOut} onDismiss={() => setAuth({ kind: 'out' })} />
       </header>
       <main>
         {/* kept mounted while the 图鉴 tab is open: a scan in flight finishes and is still there on return */}
